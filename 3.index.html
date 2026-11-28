@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inkline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+<div id="app">
+  <header id="menubar">
+    <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ink" d="M3 19c3-1 4-7 7-8s3 5 6 4 3-6 5-8"/><circle class="dot" cx="18" cy="6" r="2"/></svg><span>Inkline</span></div>
+    <button type="button" id="docName" title="Renomear desenho">Sem título</button>
+    <div class="menu"><button type="button">Arquivo</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="gallery">Início e meus desenhos…</button>
+        <button type="button" data-cmd="tutorial">Como usar o Inkline</button>
+        <button type="button" data-cmd="new">Novo desenho…<kbd>Ctrl N</kbd></button>
+        <button type="button" data-cmd="renameDoc">Renomear desenho…</button>
+        <hr>
+        <button type="button" data-cmd="open">Abrir imagem ou projeto…<kbd>Ctrl O</kbd></button>
+        <button type="button" data-cmd="saveProject">Salvar projeto (.json)<kbd>Ctrl S</kbd></button>
+        <button type="button" data-cmd="exportPng">Exportar PNG<kbd>Ctrl ⇧ E</kbd></button>
+      </div>
+    </div>
+    <div class="menu"><button type="button">Editar</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="undo">Desfazer<kbd>Ctrl Z</kbd></button>
+        <button type="button" data-cmd="redo">Refazer<kbd>Ctrl Y</kbd></button>
+        <hr>
+        <button type="button" data-cmd="clearLayer">Limpar camada<kbd>Del</kbd></button>
+        <button type="button" data-cmd="fillLayer">Preencher camada com a cor<kbd>Alt Del</kbd></button>
+        <button type="button" data-cmd="flipLayerH">Espelhar camada na horizontal</button>
+        <button type="button" data-cmd="flipLayerV">Espelhar camada na vertical</button>
+      </div>
+    </div>
+    <div class="menu"><button type="button">Camada</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="newLayer">Nova camada<kbd>Ctrl ⇧ N</kbd></button>
+        <button type="button" data-cmd="dupLayer">Duplicar camada<kbd>Ctrl J</kbd></button>
+        <button type="button" data-cmd="mergeDown">Mesclar com a de baixo<kbd>Ctrl E</kbd></button>
+        <button type="button" data-cmd="deleteLayer">Excluir camada</button>
+        <hr>
+        <button type="button" data-cmd="toggleClip">Recortar na camada de baixo<kbd>Ctrl Alt G</kbd></button>
+        <button type="button" data-cmd="toggleLock">Bloquear pixels transparentes<kbd>/</kbd></button>
+      </div>
+    </div>
+    <div class="menu"><button type="button">Sombra e luz</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="shadeLayer">Nova camada de sombra</button>
+        <button type="button" data-cmd="lightLayer">Nova camada de luz</button>
+        <hr>
+        <button type="button" data-cmd="autoShade">Sombreamento automático…</button>
+        <button type="button" data-cmd="dropShadow">Sombra projetada da camada</button>
+        <button type="button" data-cmd="glowLayer">Brilho ao redor da camada</button>
+      </div>
+    </div>
+    <div class="menu"><button type="button">Animação</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="toggleTimeline">Mostrar ou ocultar linha do tempo</button>
+        <button type="button" data-cmd="addAnimLayer">Criar camada de animação</button>
+        <hr>
+        <button type="button" data-cmd="addFrame">Novo quadro</button>
+        <button type="button" data-cmd="dupFrame">Duplicar quadro</button>
+        <button type="button" data-cmd="delFrame">Excluir quadro</button>
+        <button type="button" data-cmd="prevFrame">Quadro anterior<kbd>,</kbd></button>
+        <button type="button" data-cmd="nextFrame">Próximo quadro<kbd>.</kbd></button>
+        <button type="button" data-cmd="playAnim">Reproduzir ou pausar<kbd>Enter</kbd></button>
+        <button type="button" data-cmd="toggleOnion">Papel vegetal (quadros vizinhos)</button>
+        <hr>
+        <button type="button" data-cmd="exportVideo">Exportar vídeo (.webm)</button>
+        <button type="button" data-cmd="exportSheet">Exportar folha de quadros (.png)</button>
+      </div>
+    </div>
+    <div class="menu"><button type="button">Visualizar</button>
+      <div class="menu-pop">
+        <button type="button" data-cmd="fit">Ajustar à janela<kbd>Ctrl 0</kbd></button>
+        <button type="button" data-cmd="actual">Tamanho real (100%)<kbd>Ctrl 1</kbd></button>
+        <button type="button" data-cmd="zoomIn">Aproximar<kbd>Ctrl +</kbd></button>
+        <button type="button" data-cmd="zoomOut">Afastar<kbd>Ctrl −</kbd></button>
+        <hr>
+        <button type="button" data-cmd="rotL">Girar 15° à esquerda<kbd>-</kbd></button>
+        <button type="button" data-cmd="rotR">Girar 15° à direita<kbd>=</kbd></button>
+        <button type="button" data-cmd="rotReset">Redefinir rotação</button>
+        <button type="button" data-cmd="flipView">Espelhar visualização<kbd>F</kbd></button>
+      </div>
+    </div>
+    <div class="mb-spacer"></div>
+    <button type="button" class="icon-btn" id="helpBtn" data-cmd="tutorial" title="Como usar" aria-label="Como usar o Inkline"></button>
+    <button type="button" class="icon-btn" id="animBtn" data-cmd="toggleTimeline" title="Linha do tempo da animação" aria-label="Mostrar ou ocultar a linha do tempo da animação"></button>
+    <button type="button" class="icon-btn" id="galleryBtn" data-cmd="gallery" title="Início e meus desenhos" aria-label="Início e meus desenhos"></button>
+    <button type="button" class="icon-btn" id="undoBtn" data-cmd="undo" title="Desfazer (Ctrl Z)" aria-label="Desfazer"></button>
+    <button type="button" class="icon-btn" id="redoBtn" data-cmd="redo" title="Refazer (Ctrl Y)" aria-label="Refazer"></button>
+    <button type="button" class="icon-btn mobile-only" id="toggleSub" title="Ferramenta" aria-label="Mostrar propriedades da ferramenta"></button>
+    <button type="button" class="icon-btn mobile-only" id="toggleRight" title="Cores e camadas" aria-label="Mostrar cores e camadas"></button>
+  </header>
+
+  <nav id="tools" aria-label="Ferramentas"></nav>
+
+  <aside id="sub" class="panel">
+    <div class="sect">
+      <div class="ph"><span id="toolName">Caneta</span>
+        <span class="acts">
+          <button type="button" class="icon-btn" id="dupPreset" title="Duplicar subferramenta" aria-label="Duplicar subferramenta"></button>
+          <button type="button" class="icon-btn" id="resetPreset" title="Restaurar configurações iniciais" aria-label="Restaurar configurações iniciais"></button>
+        </span>
+      </div>
+      <div id="presets"></div>
+    </div>
+    <div id="propWrap">
+      <div class="ph" id="prevTitle">Prévia do traço</div>
+      <canvas id="bigPrev"></canvas>
+      <div id="props" style="margin-top:10px"></div>
+    </div>
+  </aside>
+
+  <main id="stage"><canvas id="view"></canvas></main>
+
+  <aside id="right" class="panel">
+    <div class="sect">
+      <div class="ph">Cor</div>
+      <div id="colorbox">
+        <canvas id="wheel" width="336" height="336"></canvas>
+        <div class="swatches" id="swatches">
+          <div class="sw" id="swMain" title="Cor principal"></div>
+          <div class="sw" id="swSub" title="Cor secundária"></div>
+          <div class="sw" id="swTr" title="Cor transparente (apaga) — C"></div>
+          <button type="button" id="swapBtn" title="Trocar cores (X)" aria-label="Trocar cores"></button>
+        </div>
+      </div>
+      <div class="hexrow"><input id="hex" maxlength="7" spellcheck="false" aria-label="Cor em hexadecimal"><span id="hsvOut"></span></div>
+      <div id="palette"></div>
+      <div id="history"></div>
+    </div>
+    <div class="sect"><div class="ph">Navegador</div><canvas id="nav"></canvas></div>
+    <div class="sect" style="border-bottom:0">
+      <div class="ph">Camadas</div>
+      <div class="layer-props">
+        <select id="blend" aria-label="Modo de mesclagem"></select>
+        <input type="range" id="lop" min="0" max="100" aria-label="Opacidade da camada"><output id="lopOut">100%</output>
+      </div>
+      <div class="layer-tools">
+        <button type="button" class="icon-btn" data-cmd="newLayer" title="Nova camada" aria-label="Nova camada"></button>
+        <button type="button" class="icon-btn" data-cmd="dupLayer" title="Duplicar" aria-label="Duplicar camada"></button>
+        <button type="button" class="icon-btn" data-cmd="mergeDown" title="Mesclar com a de baixo" aria-label="Mesclar com a de baixo"></button>
+        <button type="button" class="icon-btn" data-cmd="layerUp" title="Subir" aria-label="Subir camada"></button>
+        <button type="button" class="icon-btn" data-cmd="layerDown" title="Descer" aria-label="Descer camada"></button>
+        <button type="button" class="icon-btn" id="clipBtn" data-cmd="toggleClip" title="Recortar na camada de baixo" aria-label="Recortar na camada de baixo"></button>
+        <button type="button" class="icon-btn" id="lockBtn" data-cmd="toggleLock" title="Bloquear pixels transparentes" aria-label="Bloquear pixels transparentes"></button>
+        <button type="button" class="icon-btn" data-cmd="deleteLayer" title="Excluir" aria-label="Excluir camada"></button>
+      </div>
+      <div id="layers"></div>
+    </div>
+  </aside>
+
+  <section id="timeline" hidden aria-label="Linha do tempo da animação">
+    <div class="tl-bar">
+      <span class="tl-title" id="tlTitle">Animação</span>
+      <button type="button" class="icon-btn" id="tlPrev" data-cmd="prevFrame" data-needs-anim title="Quadro anterior (,)" aria-label="Quadro anterior"></button>
+      <button type="button" class="icon-btn" id="playBtn" data-cmd="playAnim" data-needs-anim title="Reproduzir (Enter)" aria-label="Reproduzir ou pausar"></button>
+      <button type="button" class="icon-btn" id="tlNext" data-cmd="nextFrame" data-needs-anim title="Próximo quadro (.)" aria-label="Próximo quadro"></button>
+      <span class="mono" id="frameInfo" data-needs-anim>1 / 1</span>
+      <label for="fps" data-needs-anim>Velocidade <input type="range" id="fps" min="1" max="24" value="8"><output id="fpsOut">8 qps</output></label>
+      <label class="check" for="onion" data-needs-anim><input type="checkbox" id="onion" checked> Papel vegetal</label>
+      <span class="sp"></span>
+      <button type="button" class="btn" data-cmd="dupFrame" data-needs-anim>Duplicar quadro</button>
+      <button type="button" class="btn" data-cmd="delFrame" data-needs-anim>Excluir quadro</button>
+      <button type="button" class="btn" data-cmd="exportVideo" data-needs-anim>Exportar vídeo</button>
+      <button type="button" class="btn" data-cmd="exportSheet" data-needs-anim>Folha de quadros</button>
+      <button type="button" class="icon-btn" id="tlClose" data-cmd="toggleTimeline" title="Fechar linha do tempo" aria-label="Fechar linha do tempo"></button>
+    </div>
+    <div class="tl-empty" id="tlEmpty"><span>Este desenho ainda não tem uma camada de animação. Cada quadro dela é um desenho; as outras camadas ficam de fundo.</span><button type="button" class="btn primary" data-cmd="addAnimLayer">Criar camada de animação</button></div>
+    <div id="frames"></div>
+  </section>
+
+  <footer id="status">
+    <button type="button" class="icon-btn" data-cmd="zoomOut" title="Afastar" aria-label="Afastar"></button>
+    <span class="val" id="zoomOut">100%</span>
+    <button type="button" class="icon-btn" data-cmd="zoomIn" title="Aproximar" aria-label="Aproximar"></button>
+    <button type="button" class="icon-btn" data-cmd="fit" title="Ajustar à janela" aria-label="Ajustar à janela"></button>
+    <button type="button" class="icon-btn" data-cmd="rotL" title="Girar à esquerda" aria-label="Girar à esquerda"></button>
+    <span class="val" id="rotOut">0°</span>
+    <button type="button" class="icon-btn" data-cmd="rotR" title="Girar à direita" aria-label="Girar à direita"></button>
+    <button type="button" class="icon-btn" id="flipBtn" data-cmd="flipView" title="Espelhar visualização (F)" aria-label="Espelhar visualização"></button>
+    <span class="hide-sm" id="docSize" style="padding-left:8px"></span>
+    <span class="hide-sm" id="posOut" style="padding-left:8px;min-width:90px"></span>
+    <span class="grow" id="hintOut"></span>
+    <span class="hide-sm" id="saveState"></span>
+  </footer>
+</div>
+
+<section id="gallery" hidden aria-label="Início">
+  <div class="h-bg" aria-hidden="true"></div>
+  <div class="g-wrap">
+    <div class="h-top">
+      <div class="h-brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ink" d="M3 19c3-1 4-7 7-8s3 5 6 4 3-6 5-8" fill="none" stroke-width="2.6" stroke-linecap="round"/><circle cx="18" cy="6" r="2" fill="#dcdee4"/></svg>Inkline</div>
+      <div class="g-acts">
+        <button type="button" class="btn" id="gHelp" data-cmd="tutorial">Como usar</button>
+        <button type="button" class="btn" id="gImport">Importar projeto</button>
+        <button type="button" class="btn primary" id="gClose">Voltar ao desenho</button>
+      </div>
+    </div>
+    <h1 class="h-title" id="hTitle">Como você quer desenhar hoje?</h1>
+    <p class="h-sub">Escolha um modo e o Inkline prepara o papel, as camadas e o pincel certos. Dá para mudar tudo depois.</p>
+    <div id="modes"></div>
+    <div class="h-sec"><h2>Seus desenhos</h2><p id="gCount"></p></div>
+    <div id="gGrid"></div>
+  </div>
+</section>
+
+<input type="file" id="fileIn" accept="image/*,.json,application/json" hidden>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="js/01-base-e-pinceis.js"></script>
+<script src="js/02-tela-e-camadas.js"></script>
+<script src="js/03-pontas-e-texturas.js"></script>
+<script src="js/04-traco-e-gradientes.js"></script>
+<script src="js/05-controles.js"></script>
+<script src="js/06-paineis.js"></script>
+<script src="js/07-cores-e-camadas.js"></script>
+<script src="js/08-menus-e-arquivos.js"></script>
+<script src="js/09-animacao.js"></script>
+<script src="js/10-inicio-e-tutorial.js"></script>
+</body>
+  </html>
+                                                                  
