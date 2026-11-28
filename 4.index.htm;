@@ -1,209 +1,266 @@
 "use strict";
-/* Inkline — Funções básicas, ícones e a lista de todas as subferramentas (pincéis). */
-/* =========================================================================
-   Inkline — app de desenho em camadas
-   ========================================================================= */
-const $ = s => document.querySelector(s);
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const lerp = (a, b, t) => a + (b - a) * t;
-const TAU = Math.PI * 2;
-const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
-function mulberry(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-const easeOut = t => 1 - Math.pow(1 - t, 3);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* Inkline — Estado do desenho, composição das camadas, zoom, rotação e navegador. */
+/* ---------- Estado ---------- */
+let doc = null;
+let buf = {};
+const view = { zoom: 1, rot: 0, panX: 0, panY: 0, fx: 1, w: 0, h: 0, dpr: 1 };
+const color = { main: '#24212b', sub: '#ffffff', mode: 'main' };
+let tool = 'pen';
+let stroke = null, edit = null, lastEnd = null, livePreview = null;
+let needCompose = true, needRender = true, navDirty = true;
+let colorHistory = [];
+const hist = { undo: [], redo: [], bytes: 0 };
+const anims = [];
+let viewAnim = null, loupe = null;
 
-/* ---------- Ícones ---------- */
-const ICONS = {
-  pen: 'M4 20l4-1L19 8l-3-3L5 16z M14 7l3 3',
-  pencil: 'M15 4l5 5L9 20H4v-5z M13 6l5 5 M4 15l5 5',
-  brush: 'M19 3c1 .3 2 1.3 2 2l-8 9-3-3 9-8z M10 11l3 3c0 3.5-2.5 6-7 6 1-1 1-2.5 1-4 0-3 1.3-5 3-5z',
-  air: 'M9.5 9.5l5 5 M8 11l5 5 4.5-4.5-5-5z M4 20l5.5-5.5 M17.5 6.5l2-2 M15 4.5l.5-1 M19.5 9l1-.5 M21 5.5l.5-.2',
-  deco: 'M12 3l2.4 5.2 5.6.7-4.2 3.9 1.1 5.6L12 15.6l-4.9 2.8 1.1-5.6L4 8.9l5.6-.7z M19 18l.7 1.5 1.5.3-1.1 1 .3 1.5-1.4-.8-1.4.8.3-1.5-1.1-1 1.5-.3z',
-  scene: 'M3 21h18 M5 21V10h5v11 M10 21V4h7v17 M17 21v-8h3v8 M7 13h1 M7 16h1 M13 7h1 M13 10h1 M13 13h1 M13 16h1',
-  shade: 'M12 3a9 9 0 100 18z M12 3a9 9 0 010 18 M12 7h4.5 M12 11h7.5 M12 15h7 M12 19h3.5',
-  blend: 'M12 3c3 4 6 7.4 6 11a6 6 0 01-12 0c0-3.6 3-7 6-11z M9.2 14.5a2.8 2.8 0 002.8 2.6',
-  eraser: 'M9 20h11 M4.5 15.5l9.5-9.5 5 5-9 9H9z M9.5 10.5l5 5',
-  fill: 'M5 12l7-7 7 7-7 7z M5 12h14 M20.5 15.5c0 1.4 1 2.3 1 3.3a1 1 0 01-2 0c0-1 1-1.9 1-3.3z',
-  lasso: 'M12 4.5c5 0 9 2.2 9 5.2s-4 5.2-9 5.2-9-2.2-9-5.2 4-5.2 9-5.2z M6.5 13.5c-1.4 2 -.5 4 1.5 4s2 2.2-.3 3',
-  gradient: 'M4 4h16v16H4z M4 20L20 4 M4 14L14 4 M10 20L20 10',
-  picker: 'M14.5 3.5l6 6-2.2 2.2-6-6z M13.5 7l-8.5 8.5V19h3.5l8.5-8.5',
-  move: 'M12 3v18 M3 12h18 M12 3l-3 3 M12 3l3 3 M12 21l-3-3 M12 21l3-3 M3 12l3-3 M3 12l3 3 M21 12l-3-3 M21 12l-3 3',
-  hand: 'M8 12.5V6.5a1.5 1.5 0 013 0V11 M11 11V4.5a1.5 1.5 0 013 0V11 M14 11V6.5a1.5 1.5 0 013 0V14c0 4-2.7 7-6 7-2.7 0-4-1-5.7-3.8L3.8 14.6a1.5 1.5 0 012.6-1.5L8 15',
-  zoom: 'M11 4a7 7 0 100 14 7 7 0 000-14z M16 16l5 5 M8 11h6 M11 8v6',
-  eye: 'M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z M12 9.2a2.8 2.8 0 100 5.6 2.8 2.8 0 000-5.6z',
-  plus: 'M12 5v14 M5 12h14',
-  dup: 'M9 9h11v11H9z M5 15H4V4h11v1',
-  merge: 'M12 4v11 M7.5 10.5L12 15l4.5-4.5 M5 20h14',
-  trash: 'M4 7h16 M9.5 7V4.5h5V7 M6.5 7l1 13h9l1-13',
-  up: 'M12 19V5 M6 11l6-6 6 6',
-  down: 'M12 5v14 M6 13l6 6 6-6',
-  clip: 'M8 6v9a4 4 0 008 0V6.5a2.5 2.5 0 00-5 0V15a1 1 0 002 0V8',
-  lock: 'M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 017 0v3',
-  undo: 'M9 14L4 9l5-5 M4 9h10.5a5.5 5.5 0 010 11H11',
-  redo: 'M15 14l5-5-5-5 M20 9H9.5a5.5 5.5 0 000 11H13',
-  swap: 'M7 4L4 7l3 3 M4 7h11 M17 20l3-3-3-3 M20 17H9',
-  sliders: 'M4 6h9 M17 6h3 M15 4v4 M4 12h3 M11 12h9 M9 10v4 M4 18h11 M19 18h1 M17 16v4',
-  layers: 'M12 3l9 5-9 5-9-5z M3 12.5l9 5 9-5 M3 16.5l9 5 9-5',
-  minus: 'M5 12h14',
-  fitI: 'M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5',
-  rotL: 'M4 5v5h5 M5 14a7.5 7.5 0 101.8-7.6L4 10',
-  rotR: 'M20 5v5h-5 M19 14a7.5 7.5 0 11-1.8-7.6L20 10',
-  flip: 'M12 3v18 M9 7L3.5 17H9z M15 7l5.5 10H15z',
-  chev: 'M7 10l5 5 5-5',
-  film: 'M4 5h16v14H4z M8 5v14 M16 5v14 M4 9h4 M4 15h4 M16 9h4 M16 15h4',
-  play: 'M8 5l11 7-11 7z',
-  pause: 'M7 5h3.5v14H7z M13.5 5H17v14h-3.5z',
-  prev: 'M17 6l-8 6 8 6 M7 6v12',
-  next: 'M7 6l8 6-8 6 M17 6v12',
-  close: 'M6 6l12 12 M18 6L6 18',
-  help: 'M12 21a9 9 0 100-18 9 9 0 000 18z M9.5 9.2a2.6 2.6 0 015 .8c0 1.8-2.5 2.2-2.5 3.8 M12 17h.01',
-  gallery: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z',
-  edit: 'M4 20h4L19 9l-4-4L4 16z M13 7l4 4',
-};
-const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[n]}"/></svg>`;
+const viewCanvas = $('#view'), vctx = viewCanvas.getContext('2d');
+const stage = $('#stage');
 
-/* ---------- Subferramentas (pincéis) ----------
-   Cada pincel combina ponta, textura, pressão, dispersão, entrada/saída, mistura de cor,
-   borda úmida, modo de mesclagem e iluminação (relevo, brilho externo, sombra projetada). */
-const BRUSH_DEFAULTS = { kind: 'brush', tip: 'round', size: 10, opacity: 1, flow: 1, hardness: .5, spacing: .08, pSize: true, pOpacity: false, min: .2, stab: 2,
-  angle: 0, ratio: 1, follow: false, jSize: 0, jAngle: 0, scatter: 0, jHue: 0, jOpacity: 0, taperIn: 0, taperOut: 0,
-  texture: 'none', texStr: 1, texScale: 1, mix: 0, wet: false, density: 30, particle: 1, blend: 'source-over',
-  langle: 135, lbevel: 0, lbevelD: 6, lglow: 0, lglowR: 14, lcolor: '', lshadow: 0, lshadowD: 8, lshadowB: 6 };
-const B = o => Object.assign({}, BRUSH_DEFAULTS, o);
-const TIPS = [['round','Redonda'],['soft','Suave'],['square','Chata (retângulo)'],['bristle','Cerdas'],['spray','Spray de partículas'],
-  ['star','Estrela'],['sparkle','Brilho'],['heart','Coração'],['leaf','Folha'],['blade','Folha de grama'],['flake','Floco de neve'],['flower','Flor'],['ring','Anel'],
-  ['building','Prédio'],['house','Casa'],['tree','Árvore'],['pine','Pinheiro'],['bush','Arbusto'],['cloud','Nuvem'],['rock','Pedra'],['fence','Cerca'],['rail','Trilho de trem'],['road','Estrada'],['lamp','Poste de luz'],
-  ['gem','Diamante'],['jewel','Pedra preciosa'],['pearl','Pérola'],['chain','Corrente']];
-const TEXTURES = [['none','Nenhuma'],['paper','Papel'],['charcoal','Carvão'],['canvas','Tela de pintura'],['sand','Areia'],['halftone','Retícula de pontos'],['lines','Hachura'],['cross','Hachura cruzada'],
-  ['bricks','Tijolos'],['stone','Paralelepípedo'],['tiles','Azulejos'],['wood','Madeira'],['roof','Telhas'],['windows','Janelas de prédio'],['mesh','Alambrado'],['foliage','Folhagem']];
-const BRUSH_BLENDS = [['source-over','Normal'],['multiply','Multiplicar (sombra)'],['screen','Tela (luz)'],['lighter','Adicionar (brilho)'],['overlay','Sobrepor'],['soft-light','Luz suave'],['darken','Escurecer'],['lighten','Clarear'],['color-burn','Superexposição de cor'],['color-dodge','Subexposição de cor'],['hue','Matiz'],['color','Cor']];
+function activeLayer() { return doc.layers.find(l => l.id === doc.activeId) || doc.layers[doc.layers.length - 1]; }
+function curTool() { return toolById(tool); }
+function curPreset() { const t = curTool(); return t && t.presets ? t.presets[t.cur] : {}; }
+function newId() { return 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function newLayerObj(name, w = doc.w, h = doc.h) {
+  const c = mk(w, h);
+  return { id: doc.nextId++, name, canvas: c, ctx: c.getContext('2d'), visible: true, opacity: 1, blend: 'source-over', clip: false, lockAlpha: false };
+}
+function setupBuffers() {
+  const { w, h } = doc; buf = {};
+  for (const k of ['comp', 'scratch', 'tmp', 'prev', 'stroke', 'before', 'smask', 'onion']) { buf[k] = mk(w, h); buf[k + 'X'] = buf[k].getContext('2d'); }
+  checker = null;
+}
+function resetCtx(c) { c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.setTransform(1, 0, 0, 1, 0, 0); c.filter = 'none'; }
 
-const TOOLS = [
-  { id: 'pen', name: 'Caneta', key: 'P', icon: 'pen', hint: 'Shift+clique liga ao último traço · Alt pega cor · [ ] muda o tamanho',
-    presets: [
-      B({ name: 'Caneta G', size: 9, min: .06, stab: 5, spacing: .06 }),
-      B({ name: 'Pena de desenho', size: 3.5, min: .15, stab: 8, taperIn: 14, taperOut: 22, spacing: .06 }),
-      B({ name: 'Pincel de nanquim', size: 16, min: .02, stab: 6, taperIn: 30, taperOut: 50, spacing: .05 }),
-      B({ name: 'Caneta áspera', size: 7, min: .3, stab: 3, texture: 'paper', texStr: .55, jSize: .12 }),
-      B({ name: 'Caneta caligráfica', tip: 'square', size: 16, ratio: .22, angle: 45, min: .5, stab: 4, spacing: .04 }),
-      B({ name: 'Marcador', size: 16, opacity: .8, pSize: false, min: 1, stab: 3, spacing: .05 }),
-    ] },
-  { id: 'pencil', name: 'Lápis', key: 'N', icon: 'pencil', hint: 'A textura fica presa ao papel, como grafite de verdade',
-    presets: [
-      B({ name: 'Lápis HB', size: 5, opacity: .9, flow: .55, spacing: .12, pOpacity: true, min: .45, stab: 3, texture: 'paper' }),
-      B({ name: 'Lápis 6B', size: 12, flow: .7, spacing: .1, pOpacity: true, min: .35, texture: 'paper' }),
-      B({ name: 'Lapiseira 0,5', size: 2.5, flow: .85, spacing: .12, pOpacity: true, min: .6, stab: 4, texture: 'paper', texStr: .7 }),
-      B({ name: 'Carvão', tip: 'square', size: 24, ratio: .55, follow: true, jAngle: .06, flow: .6, spacing: .1, pOpacity: true, min: .5, texture: 'charcoal' }),
-      B({ name: 'Pastel seco', tip: 'soft', hardness: .6, size: 34, flow: .35, jSize: .2, pOpacity: true, min: .6, texture: 'charcoal', texStr: .8 }),
-      B({ name: 'Giz de cera', size: 18, flow: .9, min: .7, jSize: .1, texture: 'paper' }),
-      B({ name: 'Lápis de cor', size: 20, flow: .35, spacing: .1, pOpacity: true, min: .6, stab: 1, texture: 'paper', texStr: .85 }),
-    ] },
-  { id: 'brush', name: 'Pincel', key: 'B', icon: 'brush', hint: 'Mistura de cor puxa a tinta que já está na camada · aquarela escurece as bordas ao soltar',
-    presets: [
-      B({ name: 'Aquarela', tip: 'soft', hardness: .5, size: 48, opacity: .6, flow: .3, wet: true, min: .5 }),
-      B({ name: 'Aquarela molhada', tip: 'soft', hardness: .2, size: 70, opacity: .5, flow: .22, mix: .35, wet: true, pSize: false, pOpacity: true, min: 1 }),
-      B({ name: 'Guache', size: 28, min: .3, mix: .18, spacing: .05 }),
-      B({ name: 'Óleo', tip: 'bristle', size: 38, follow: true, texture: 'canvas', texStr: .45, mix: .5, spacing: .035, min: .5 }),
-      B({ name: 'Pincel chato', tip: 'square', ratio: .3, follow: true, size: 30, min: .6, spacing: .035, mix: .12 }),
-      B({ name: 'Pincel seco', tip: 'bristle', size: 42, follow: true, flow: .75, texture: 'paper', texStr: .8, jOpacity: .3, spacing: .05, min: .6 }),
-      B({ name: 'Tinta rala', tip: 'soft', hardness: .75, size: 36, opacity: .35, flow: .5, min: .4, spacing: .05 }),
-    ] },
-  { id: 'air', name: 'Aerógrafo', key: 'A', icon: 'air', hint: 'Aerógrafos acumulam tinta conforme você passa pelo mesmo lugar',
-    presets: [
-      B({ name: 'Suave', tip: 'soft', hardness: 0, size: 90, flow: .06, pSize: false, pOpacity: true, min: 1, stab: 0, spacing: .07 }),
-      B({ name: 'Spray', tip: 'spray', size: 70, density: 40, particle: 1, flow: .9, spacing: .25, pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Spray fino', tip: 'spray', size: 40, density: 80, particle: .6, flow: .8, spacing: .2, pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Respingos', tip: 'spray', size: 130, density: 5, particle: 3.5, flow: 1, spacing: .6, pSize: false, min: 1, stab: 0 }),
-      B({ name: 'Névoa', tip: 'soft', hardness: 0, size: 240, flow: .025, pSize: false, pOpacity: true, min: 1, stab: 0, spacing: .08 }),
-    ] },
-  { id: 'deco', name: 'Decoração e joias', key: 'D', icon: 'deco', hint: 'Formas espalhadas ao longo do traço, com tamanho, ângulo e cor variando',
-    presets: [
-      B({ name: 'Estrelas', tip: 'star', size: 26, spacing: 1.6, jSize: .6, jAngle: 1, scatter: 1.2, jHue: .08, pSize: false, stab: 0 }),
-      B({ name: 'Brilhos', tip: 'sparkle', size: 30, spacing: 1.8, jSize: .7, jAngle: .08, scatter: 1.5, pSize: false, stab: 0 }),
-      B({ name: 'Diamantes', tip: 'gem', size: 34, spacing: 1.4, jSize: .5, jAngle: .15, scatter: .8, pSize: false, stab: 0, lglow: .35, lglowR: 6 }),
-      B({ name: 'Pedras preciosas', tip: 'jewel', size: 26, spacing: 1.3, jSize: .4, jAngle: .2, scatter: .6, jHue: .12, pSize: false, stab: 0 }),
-      B({ name: 'Colar de pérolas', tip: 'pearl', size: 18, spacing: .95, pSize: false, stab: 6 }),
-      B({ name: 'Corrente', tip: 'chain', size: 22, spacing: .42, follow: true, pSize: false, stab: 6 }),
-      B({ name: 'Confete', tip: 'round', size: 10, spacing: 1.5, jSize: .5, scatter: 2, jHue: 1, pSize: false, stab: 0 }),
-      B({ name: 'Folhas', tip: 'leaf', size: 34, spacing: .9, follow: true, jAngle: .25, jSize: .3, scatter: .5, jHue: .08, pSize: false, stab: 1 }),
-      B({ name: 'Grama', tip: 'blade', size: 42, spacing: .3, jAngle: .07, jSize: .45, scatter: .3, jHue: .06, pSize: false, stab: 0 }),
-      B({ name: 'Neve', tip: 'flake', size: 18, spacing: 1.4, jSize: .6, jAngle: 1, scatter: 2, pSize: false, stab: 0 }),
-      B({ name: 'Corações', tip: 'heart', size: 24, spacing: 1.5, jSize: .4, jAngle: .15, scatter: .8, pSize: false, stab: 0 }),
-      B({ name: 'Flores', tip: 'flower', size: 28, spacing: 1.6, jSize: .4, jAngle: 1, scatter: 1, jHue: .15, pSize: false, stab: 0 }),
-      B({ name: 'Bolhas', tip: 'ring', size: 26, spacing: 1.3, jSize: .7, scatter: 1.6, jOpacity: .4, pSize: false, stab: 0 }),
-      B({ name: 'Retícula', size: 60, texture: 'halftone', pSize: false, min: 1, spacing: .05, stab: 1 }),
-      B({ name: 'Pontilhado', size: 6, spacing: 2.2, pSize: false, min: 1, stab: 4 }),
-    ] },
-  { id: 'scene', name: 'Cenário e construções', key: 'K', icon: 'scene', hint: 'Prédios, árvores e postes nascem em cima do traço · texturas de construção preenchem por onde você passa',
-    presets: [
-      B({ name: 'Prédios', tip: 'building', size: 230, spacing: .42, jSize: .4, pSize: false, stab: 6 }),
-      B({ name: 'Casas', tip: 'house', size: 120, spacing: .62, jSize: .25, pSize: false, stab: 6 }),
-      B({ name: 'Árvores', tip: 'tree', size: 150, spacing: .42, jSize: .4, jHue: .05, pSize: false, stab: 3 }),
-      B({ name: 'Pinheiros', tip: 'pine', size: 150, spacing: .3, jSize: .45, jHue: .04, pSize: false, stab: 3 }),
-      B({ name: 'Arbustos', tip: 'bush', size: 80, spacing: .32, jSize: .4, jHue: .05, pSize: false, stab: 3 }),
-      B({ name: 'Nuvens', tip: 'cloud', size: 140, spacing: .45, jSize: .4, scatter: .25, pSize: false, stab: 4 }),
-      B({ name: 'Pedras', tip: 'rock', size: 44, spacing: .8, jSize: .6, jAngle: .1, scatter: .6, pSize: false, stab: 0 }),
-      B({ name: 'Cerca', tip: 'fence', size: 70, spacing: .48, follow: true, pSize: false, stab: 8 }),
-      B({ name: 'Trilhos de trem', tip: 'rail', size: 60, spacing: .4, follow: true, pSize: false, stab: 10 }),
-      B({ name: 'Estrada', tip: 'road', size: 90, spacing: .8, follow: true, pSize: false, stab: 10 }),
-      B({ name: 'Postes de luz', tip: 'lamp', size: 180, spacing: 1.2, pSize: false, stab: 6 }),
-      B({ name: 'Fachada com janelas', size: 120, texture: 'windows', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Tijolos', size: 90, texture: 'bricks', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Paralelepípedo', size: 90, texture: 'stone', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Telhado', size: 90, texture: 'roof', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Piso de madeira', size: 90, texture: 'wood', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Azulejos', size: 90, texture: 'tiles', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Alambrado', size: 90, texture: 'mesh', pSize: false, min: 1, spacing: .05, stab: 2 }),
-      B({ name: 'Folhagem', size: 90, texture: 'foliage', pSize: false, min: 1, spacing: .05, stab: 2, jHue: .04 }),
-    ] },
-  { id: 'shade', name: 'Sombra e luz', key: 'S', icon: 'shade', hint: 'Multiplicar escurece, Tela e Adicionar clareiam · use em Sombra e luz › Nova camada de sombra',
-    presets: [
-      B({ name: 'Sombra suave', tip: 'soft', hardness: 0, size: 90, flow: .1, blend: 'multiply', pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Sombra chapada', size: 26, opacity: .55, blend: 'multiply', min: .5, stab: 3, spacing: .05 }),
-      B({ name: 'Sombra hachurada', size: 60, texture: 'cross', blend: 'multiply', pSize: false, min: 1, stab: 2, spacing: .05 }),
-      B({ name: 'Luz suave', tip: 'soft', hardness: 0, size: 100, flow: .1, blend: 'screen', pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Brilho', tip: 'soft', hardness: .3, size: 40, flow: .25, blend: 'lighter', pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Escurecer (queimar)', tip: 'soft', hardness: 0, size: 70, flow: .12, blend: 'color-burn', pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Clarear (subexpor)', tip: 'soft', hardness: 0, size: 70, flow: .12, blend: 'color-dodge', pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Neon', size: 7, min: .6, stab: 5, lglow: .95, lglowR: 16 }),
-      B({ name: 'Relevo', size: 22, min: .5, stab: 3, lbevel: .85, lbevelD: 6 }),
-      B({ name: 'Esmalte brilhante', tip: 'soft', hardness: .85, size: 30, min: .6, stab: 3, lbevel: 1, lbevelD: 10, lshadow: .25, lshadowD: 4, lshadowB: 4 }),
-      B({ name: 'Adesivo', size: 16, stab: 3, min: .6, lshadow: .5, lshadowD: 8, lshadowB: 6, lbevel: .35, lbevelD: 3 }),
-    ] },
-  { id: 'blend', name: 'Misturar', key: 'U', icon: 'blend', hint: 'Trabalha direto nos pixels da camada ativa',
-    presets: [
-      B({ name: 'Desfocar', kind: 'blur', tip: 'soft', hardness: 0, size: 60, opacity: .7, spacing: .2, pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Ponta do dedo', kind: 'smudge', tip: 'soft', hardness: .2, size: 40, opacity: .65, spacing: .1, pSize: false, pOpacity: true, min: 1, stab: 1 }),
-      B({ name: 'Misturar suave', kind: 'smudge', tip: 'soft', hardness: 0, size: 70, opacity: .35, spacing: .1, pSize: false, pOpacity: true, min: 1, stab: 1 }),
-    ] },
-  { id: 'eraser', name: 'Borracha', key: 'E', icon: 'eraser', hint: 'Dica: a cor transparente (C) transforma qualquer pincel em borracha',
-    presets: [
-      B({ name: 'Borracha dura', kind: 'eraser', size: 26, spacing: .06, min: .5, stab: 1 }),
-      B({ name: 'Borracha macia', kind: 'eraser', tip: 'soft', hardness: 0, size: 70, flow: .14, pSize: false, pOpacity: true, min: 1, stab: 0 }),
-      B({ name: 'Limpa-pontas', kind: 'eraser', size: 6, min: .3, stab: 4, taperOut: 10 }),
-      B({ name: 'Borracha de carvão', kind: 'eraser', tip: 'square', ratio: .6, follow: true, size: 30, flow: .8, texture: 'charcoal', min: .6 }),
-    ] },
-  { sep: true },
-  { id: 'fill', name: 'Balde', key: 'G', icon: 'fill', hint: 'Use "Consultar todas" numa camada abaixo da arte-final · escolha uma textura para preencher com tijolos, telhas…',
-    presets: [
-      { name: 'Só esta camada', ref: 'layer', tol: 12, expand: 1, opacity: 1, pattern: 'none', patScale: 1 },
-      { name: 'Consultar todas', ref: 'all', tol: 20, expand: 2, opacity: 1, pattern: 'none', patScale: 1 },
-      { name: 'Preencher com tijolos', ref: 'all', tol: 20, expand: 2, opacity: 1, pattern: 'bricks', patScale: 1 },
-      { name: 'Preencher com retícula', ref: 'all', tol: 20, expand: 2, opacity: 1, pattern: 'halftone', patScale: 1 },
-    ] },
-  { id: 'lasso', name: 'Laço de preenchimento', key: 'L', icon: 'lasso', hint: 'Contorne uma área para preenchê-la com a cor atual ou uma textura',
-    presets: [ { name: 'Laço', opacity: 1, pattern: 'none', patScale: 1 }, { name: 'Laço com textura', opacity: 1, pattern: 'stone', patScale: 1 } ] },
-  { id: 'gradient', name: 'Gradiente', key: 'J', icon: 'gradient', hint: 'Arraste para definir a direção · Shift prende em 45° · a prévia aparece enquanto você arrasta',
-    presets: [
-      { name: 'Principal → secundária', shape: 'linear', colors: 'ms', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Principal → transparente', shape: 'linear', colors: 'mt', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Radial (foco de luz)', shape: 'radial', colors: 'mt', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Radial em duas cores', shape: 'radial', colors: 'ms', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Espelhado', shape: 'reflect', colors: 'mt', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Cônico', shape: 'conic', colors: 'ms', opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Faixas (sombra de anime)', shape: 'linear', colors: 'ms', opacity: 1, blend: 'source-over', bands: 4, reverse: false },
-      { name: 'Sombra (multiplicar)', shape: 'linear', colors: 'preset', stops: ['#4b3a78', '#4b3a7800'], opacity: .6, blend: 'multiply', bands: 0, reverse: false },
-      { name: 'Luz quente (tela)', shape: 'radial', colors: 'preset', stops: ['#ffd27a', '#ffb45400'], opacity: .8, blend: 'screen', bands: 0, reverse: false },
-      { name: 'Céu de dia', shape: 'linear', colors: 'preset', stops: ['#2f6fd6', '#7fb6f0', '#e4f3ff'], opacity: 1, blend: 'source-over', bands: 0, reverse: false },
-      { name: 'Pôr do sol', shape: 'linear', colors: 'preset', stops: ['#2b1d4f', '#b23a6b', '#f08a4b', '#ffd27a'], opacity: 1, blend: 'sou
+/* ---------- Composição das camadas ---------- */
+/* Aplica o conteúdo do buffer de traço numa camada (pré-visualização ou definitivo), respeitando
+   borracha, modo de mesclagem do pincel e bloqueio de pixels transparentes. */
+function applyLive(ctx, l, lp, src) {
+  ctx.globalAlpha = lp.opacity;
+  if (lp.erase) { ctx.globalCompositeOperation = 'destination-out'; ctx.drawImage(src, 0, 0); }
+  else if (l.lockAlpha && lp.blend !== 'source-over') {
+    const m = buf.smaskX; resetCtx(m); m.clearRect(0, 0, doc.w, doc.h); m.drawImage(src, 0, 0);
+    m.globalCompositeOperation = 'destination-in'; m.drawImage(l.canvas, 0, 0); resetCtx(m);
+    ctx.globalCompositeOperation = lp.blend; ctx.drawImage(buf.smask, 0, 0);
+  } else { ctx.globalCompositeOperation = l.lockAlpha ? 'source-atop' : lp.blend; ctx.drawImage(src, 0, 0); }
+  resetCtx(ctx);
+}
+function layerSrc(l) {
+  const lp = livePreview; if (!lp || lp.layer !== l) return l.canvas;
+  const p = buf.prevX; resetCtx(p); p.clearRect(0, 0, doc.w, doc.h); p.drawImage(l.canvas, 0, 0);
+  applyLive(p, l, lp, buf.stroke);
+  return buf.prev;
+}
+function drawOnion(c, l) {
+  const o = buf.onionX;
+  for (const [di, col] of [[-1, '#e0645a'], [1, '#3c8dd9']]) { const f = l.frames[l.cur + di]; if (!f) continue;
+    resetCtx(o); o.clearRect(0, 0, doc.w, doc.h); o.drawImage(f.canvas, 0, 0); o.globalCompositeOperation = 'source-in'; o.fillStyle = col; o.fillRect(0, 0, doc.w, doc.h); resetCtx(o);
+    c.globalAlpha = .3; c.drawImage(buf.onion, 0, 0); c.globalAlpha = 1; }
+}
+function compose(forExport) {
+  const c = buf.compX, W = doc.w, H = doc.h, L = doc.layers;
+  resetCtx(c); c.clearRect(0, 0, W, H);
+  for (let i = 0; i < L.length; i++) {
+    const base = L[i]; let j = i + 1; const clips = [];
+    while (j < L.length && L[j].clip) { clips.push(L[j]); j++; }
+    if (base.visible && base.opacity > 0) {
+      if (base.anim && !forExport && doc.anim.onion && !animPlaying) drawOnion(c, base);
+      const src = layerSrc(base);
+      const vis = clips.filter(k => k.visible && k.opacity > 0);
+      if (!vis.length) { c.globalAlpha = base.opacity; c.globalCompositeOperation = base.blend; c.drawImage(src, 0, 0); }
+      else {
+        const s = buf.scratchX, t = buf.tmpX;
+        resetCtx(s); s.clearRect(0, 0, W, H); s.drawImage(src, 0, 0);
+        for (const k of vis) {
+          const ks = layerSrc(k);
+          resetCtx(t); t.clearRect(0, 0, W, H); t.drawImage(ks, 0, 0);
+          t.globalCompositeOperation = 'destination-in'; t.drawImage(src, 0, 0); resetCtx(t);
+          s.globalCompositeOperation = k.blend; s.globalAlpha = k.opacity; s.drawImage(buf.tmp, 0, 0); resetCtx(s);
+        }
+        c.globalAlpha = base.opacity; c.globalCompositeOperation = base.blend; c.drawImage(buf.scratch, 0, 0);
+      }
+      resetCtx(c);
+    }
+    i = j - 1;
+  }
+}
+function dirty(comp = true) { if (comp) { needCompose = true; navDirty = true; } needRender = true; }
+
+/* ---------- Visualização ---------- */
+function viewMatrix() {
+  const fx = Math.sign(view.fx || 1) * Math.max(.02, Math.abs(view.fx));
+  return new DOMMatrix().translate(view.w / 2 + view.panX, view.h / 2 + view.panY).rotate(view.rot)
+    .scale(view.zoom * fx, view.zoom).translate(-doc.w / 2, -doc.h / 2);
+}
+function toDoc(sx, sy) { const p = viewMatrix().inverse().transformPoint(new DOMPoint(sx, sy)); return { x: p.x, y: p.y }; }
+function toScreen(x, y) { const p = viewMatrix().transformPoint(new DOMPoint(x, y)); return { x: p.x, y: p.y }; }
+function viewState() { return { zoom: view.zoom, rot: view.rot, panX: view.panX, panY: view.panY, fx: view.fx }; }
+function finishViewAnim() { if (viewAnim) { Object.assign(view, viewAnim.s1); viewAnim = null; updateViewStatus(); } }
+function animView(apply, dur = 260) {
+  finishViewAnim(); const s0 = viewState(); apply(); const s1 = viewState();
+  if (reduced) { updateViewStatus(); dirty(false); return; }
+  Object.assign(view, s0);
+  let dr = s1.rot - s0.rot; if (dr > 180) dr -= 360; if (dr < -180) dr += 360;
+  viewAnim = { s0, s1, dr, t0: performance.now(), dur }; dirty(false);
+}
+function stepViewAnim(now) {
+  const a = viewAnim, t = clamp((now - a.t0) / a.dur, 0, 1), e = easeOut(t);
+  view.zoom = a.s0.zoom * Math.pow(a.s1.zoom / a.s0.zoom, e); view.rot = a.s0.rot + a.dr * e;
+  view.panX = lerp(a.s0.panX, a.s1.panX, e); view.panY = lerp(a.s0.panY, a.s1.panY, e); view.fx = lerp(a.s0.fx, a.s1.fx, e);
+  if (t >= 1) { Object.assign(view, a.s1); viewAnim = null; }
+  updateViewStatus(); navDirty = true; needRender = true;
+}
+function zoomAt(nz, sx, sy) {
+  nz = clamp(nz, 0.03, 32);
+  const d = toDoc(sx, sy); view.zoom = nz;
+  const s = toScreen(d.x, d.y); view.panX += sx - s.x; view.panY += sy - s.y;
+  updateViewStatus(); dirty(false);
+}
+function fitState() {
+  const pad = view.w < 500 ? 16 : 48;
+  view.zoom = Math.min((view.w - pad) / doc.w, (view.h - pad) / doc.h); view.panX = 0; view.panY = 0; view.rot = 0; view.fx = 1;
+}
+function fitView(anim) { if (!view.w) return; if (anim) animView(fitState); else { finishViewAnim(); fitState(); updateViewStatus(); dirty(false); } }
+function rotateBy(deg) {
+  const cx = view.w / 2, cy = view.h / 2, d = toDoc(cx, cy);
+  view.rot = ((view.rot + deg + 540) % 360) - 180;
+  const s = toScreen(d.x, d.y); view.panX += cx - s.x; view.panY += cy - s.y;
+  updateViewStatus(); dirty(false);
+}
+function updateViewStatus() {
+  $('#zoomOut').textContent = Math.round(view.zoom * 100) + '%';
+  $('#rotOut').textContent = Math.round(view.rot) + '°';
+  $('#flipBtn').classList.toggle('on', view.fx < 0);
+}
+function resizeView() {
+  const r = stage.getBoundingClientRect(); view.dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const first = !view.w;
+  view.w = r.width; view.h = r.height;
+  viewCanvas.width = Math.max(1, Math.round(r.width * view.dpr)); viewCanvas.height = Math.max(1, Math.round(r.height * view.dpr));
+  if (first && doc) fitView(false);
+  dirty(false);
+}
+new ResizeObserver(resizeView).observe(stage);
+
+let checker = null;
+function getChecker() {
+  if (checker) return checker;
+  const c = mk(16, 16), x = c.getContext('2d');
+  x.fillStyle = '#ffffff'; x.fillRect(0, 0, 16, 16); x.fillStyle = '#d6d6d6'; x.fillRect(0, 0, 8, 8); x.fillRect(8, 8, 8, 8);
+  checker = vctx.createPattern(c, 'repeat'); return checker;
+}
+
+let pointerScreen = null;
+function render(now) {
+  requestAnimationFrame(render);
+  if (!doc || galleryOpen) return;
+  if (viewAnim) stepViewAnim(now);
+  if (animPlaying) { const l = animLayer(); if (!l || l.frames.length < 2) togglePlay(false); else if (now - animTick >= 1000 / doc.anim.fps) { animTick = now; setFrameDirect(l, (l.cur + 1) % l.frames.length); needCompose = true; updateTimelineSel(); } }
+  if (anims.length || overlay.lasso || loupe) needRender = true;
+  if (needCompose) { compose(); needCompose = false; needRender = true; }
+  if (!needRender) return;
+  needRender = false;
+  const v = vctx, d = view.dpr;
+  v.setTransform(1, 0, 0, 1, 0, 0); v.globalAlpha = 1; v.globalCompositeOperation = 'source-over';
+  v.fillStyle = '#17181c'; v.fillRect(0, 0, viewCanvas.width, viewCanvas.height);
+  const m = viewMatrix();
+  v.setTransform(d * m.a, d * m.b, d * m.c, d * m.d, d * m.e, d * m.f);
+  v.shadowColor = 'rgba(0,0,0,.55)'; v.shadowBlur = 24 * d; v.fillStyle = '#000'; v.fillRect(0, 0, doc.w, doc.h); v.shadowBlur = 0; v.shadowColor = 'transparent';
+  v.fillStyle = getChecker(); v.fillRect(0, 0, doc.w, doc.h);
+  v.imageSmoothingEnabled = view.zoom < 2; v.imageSmoothingQuality = 'high';
+  v.drawImage(buf.comp, 0, 0);
+  drawOverlay(v, d, now);
+  navMaybe();
+}
+function drawOverlay(v, d, now) {
+  v.setTransform(d, 0, 0, d, 0, 0);
+  if (overlay.lasso && overlay.lasso.length > 1) {
+    v.beginPath(); overlay.lasso.forEach((p, i) => { const s = toScreen(p.x, p.y); i ? v.lineTo(s.x, s.y) : v.moveTo(s.x, s.y); }); v.closePath();
+    v.fillStyle = 'rgba(233,167,80,.12)'; v.fill();
+    const off = reduced ? 0 : -(now / 40) % 10;
+    v.lineWidth = 1; v.setLineDash([5, 5]); v.lineDashOffset = off; v.strokeStyle = '#000'; v.stroke(); v.lineDashOffset = off + 5; v.strokeStyle = '#fff'; v.stroke(); v.setLineDash([]); v.lineDashOffset = 0;
+  }
+  if (overlay.grad) {
+    const a = toScreen(overlay.grad.a.x, overlay.grad.a.y), b = toScreen(overlay.grad.b.x, overlay.grad.b.y);
+    v.lineWidth = 3; v.strokeStyle = 'rgba(0,0,0,.6)'; v.beginPath(); v.moveTo(a.x, a.y); v.lineTo(b.x, b.y); v.stroke();
+    v.lineWidth = 1.2; v.strokeStyle = '#fff'; v.stroke();
+    for (const p of [a, b]) { v.beginPath(); v.arc(p.x, p.y, 5, 0, TAU); v.fillStyle = '#fff'; v.fill(); v.strokeStyle = '#000'; v.stroke(); }
+  }
+  for (let i = anims.length - 1; i >= 0; i--) {
+    const a = anims[i], t = (now - a.t0) / a.dur;
+    if (t >= 1) { anims.splice(i, 1); continue; }
+    if (t < 0) continue;
+    if (a.type === 'ripple') {
+      const e = easeOut(t);
+      v.beginPath(); v.arc(a.x, a.y, 8 + e * 70, 0, TAU); v.lineWidth = 3 * (1 - t) + .5; v.strokeStyle = `rgba(255,255,255,${.8 * (1 - t)})`; v.stroke();
+      v.beginPath(); v.arc(a.x, a.y, 4 + e * 46, 0, TAU); v.lineWidth = 2 * (1 - t) + .5; v.strokeStyle = hexA(a.col, .9 * (1 - t)); v.stroke();
+    } else if (a.type === 'size') {
+      const al = t < .6 ? 1 : 1 - (t - .6) / .4, r = Math.max(2, a.size * view.zoom / 2), cx = view.w / 2, cy = view.h / 2;
+      v.globalAlpha = al;
+      v.beginPath(); v.arc(cx, cy, r, 0, TAU); v.fillStyle = 'rgba(23,24,28,.35)'; v.fill(); v.lineWidth = 1.5; v.strokeStyle = '#fff'; v.stroke();
+      v.beginPath(); v.arc(cx, cy, r + 1.5, 0, TAU); v.lineWidth = 1; v.strokeStyle = 'rgba(0,0,0,.6)'; v.stroke();
+      const label = (a.size < 10 ? a.size.toFixed(1) : Math.round(a.size)) + ' px';
+      v.font = '600 12px "JetBrains Mono", monospace'; const tw = v.measureText(label).width;
+      v.fillStyle = 'rgba(35,37,43,.92)'; roundRect(v, cx - tw / 2 - 8, cy + r + 10, tw + 16, 22, 6); v.fill();
+      v.fillStyle = '#e9a750'; v.textAlign = 'center'; v.textBaseline = 'middle'; v.fillText(label, cx, cy + r + 21.5);
+      v.globalAlpha = 1;
+    } else if (a.type === 'flash') {
+      v.globalAlpha = .35 * (1 - t); v.fillStyle = a.col; v.fillRect(0, 0, view.w, view.h); v.globalAlpha = 1;
+    }
+  }
+  if (loupe) {
+    const R = 34, s = Math.min(1, (now - loupe.t0) / 160), e = reduced ? 1 : easeOut(s), x = loupe.x, y = loupe.y;
+    v.lineWidth = 14 * e;
+    v.beginPath(); v.arc(x, y, R * e, Math.PI, TAU); v.strokeStyle = loupe.cur; v.stroke();
+    v.beginPath(); v.arc(x, y, R * e, 0, Math.PI); v.strokeStyle = loupe.prev; v.stroke();
+    v.lineWidth = 1; v.strokeStyle = 'rgba(0,0,0,.5)';
+    v.beginPath(); v.arc(x, y, R * e + 7 * e, 0, TAU); v.stroke(); v.beginPath(); v.arc(x, y, Math.max(0, R * e - 7 * e), 0, TAU); v.stroke();
+  }
+  const pr = curPreset();
+  if (pointerScreen && pr.size && BRUSHY.includes(effectiveTool()) && !panState && !gesture && !loupe) {
+    const r = pr.size * view.zoom / 2;
+    v.lineWidth = 1;
+    if (r < 3) { v.strokeStyle = 'rgba(255,255,255,.9)'; v.beginPath(); v.moveTo(pointerScreen.x - 6, pointerScreen.y); v.lineTo(pointerScreen.x + 6, pointerScreen.y); v.moveTo(pointerScreen.x, pointerScreen.y - 6); v.lineTo(pointerScreen.x, pointerScreen.y + 6); v.stroke(); }
+    else {
+      const ratio = (pr.ratio || 1) < 1 && !pr.follow ? pr.ratio : 1;
+      const ring = (rad, col) => {
+        v.save(); v.translate(pointerScreen.x, pointerScreen.y);
+        if (ratio < 1) { v.rotate(((pr.angle || 0) + view.rot) * Math.PI / 180); v.scale(1, ratio); }
+        v.beginPath(); v.arc(0, 0, rad, 0, TAU); v.restore(); v.strokeStyle = col; v.stroke();
+      };
+      ring(r, 'rgba(0,0,0,.7)'); ring(Math.max(1, r - 1), 'rgba(255,255,255,.85)');
+    }
+  }
+}
+function roundRect(v, x, y, w, h, r) { v.beginPath(); v.moveTo(x + r, y); v.arcTo(x + w, y, x + w, y + h, r); v.arcTo(x + w, y + h, x, y + h, r); v.arcTo(x, y + h, x, y, r); v.arcTo(x, y, x + w, y, r); v.closePath(); }
+function hexA(h, a) { const c = hexToRgb(h); return `rgba(${c.r},${c.g},${c.b},${a})`; }
+const overlay = { lasso: null, grad: null };
+function showSizeHud(size) { for (let i = anims.length - 1; i >= 0; i--) if (anims[i].type === 'size') anims.splice(i, 1); anims.push({ type: 'size', size, t0: performance.now(), dur: 900 }); needRender = true; }
+
+/* ---------- Navegador ---------- */
+const navC = $('#nav'), navX = navC.getContext('2d');
+let navT = 0, navMap = null, navPending = false;
+function navMaybe() {
+  const now = performance.now();
+  if (now - navT < 100) { if (!navPending) { navPending = true; setTimeout(() => { navPending = false; needRender = true; }, 110); } return; }
+  navT = now; navDirty = false;
+  const r = navC.getBoundingClientRect(); if (!r.width) return;
+  const d = view.dpr, W = Math.round(r.width * d), H = Math.round(r.height * d);
+  if (navC.width !== W || navC.height !== H) { navC.width = W; navC.height = H; }
+  const s = Math.min((W - 8 * d) / doc.w, (H - 8 * d) / doc.h), ox = (W - doc.w * s) / 2, oy = (H - doc.h * s) / 2;
+  navMap = { s, ox, oy, d };
+  navX.setTransform(1, 0, 0, 1, 0, 0); navX.clearRect(0, 0, W, H);
+  navX.fillStyle = '#fff'; navX.fillRect(ox, oy, doc.w * s, doc.h * s);
+  navX.imageSmoothingQuality = 'high'; navX.drawImage(buf.comp, ox, oy, doc.w * s, doc.h * s);
+  const corners = [[0, 0], [view.w, 0], [view.w, view.h], [0, view.h]].map(([x, y]) => toDoc(x, y));
+  navX.beginPath(); corners.forEach((p, i) => { const X = ox + p.x * s, Y = oy + p.y * s; i ? navX.lineTo(X, Y) : navX.moveTo(X, Y); }); navX.closePath();
+  navX.fillStyle = 'rgba(233,167,80,.08)'; navX.fill();
+  navX.lineWidth = 1.5 * d; navX.strokeStyle = '#e9a750'; navX.stroke();
+}
+function navPan(e, anim) {
+  if (!navMap) return; const r = navC.getBoundingClientRect();
+  const x = ((e.clientX - r.left) * navMap.d - navMap.ox) / navMap.s, y = ((e.clientY - r.top) * navMap.d - navMap.oy) / navMap.s;
+  const apply = () => { const s = toScreen(x, y); view.panX += view.w / 2 - s.x; view.panY += view.h / 2 - s.y; };
+  if (anim) animView(apply, 220); else { finishViewAnim(); apply(); navDirty = true; dirty(false); }
+}
+navC.addEventListener('pointerdown', e => { navC.setPointerCapture(e.pointerId); navPan(e, true); });
+navC.addEventListener('pointermove', e => { if (e.buttons) navPan(e, false); });
