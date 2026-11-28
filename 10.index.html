@@ -1,0 +1,227 @@
+"use strict";
+/* Inkline — Comandos dos menus, janelas, novo desenho, abrir/salvar/exportar e armazenamento. */
+/* ---------- Comandos ---------- */
+const CMDS = {
+  gallery: () => openGallery(), new: openNewDialog, renameDoc: openRenameDoc, open: () => $('#fileIn').click(), saveProject, exportPng,
+  undo, redo,
+  clearLayer() { const l = activeLayer(); beginEdit(l); l.ctx.clearRect(0, 0, doc.w, doc.h); endEdit(null); dirty(); toast('Camada limpa'); },
+  fillLayer() { if (color.mode === 'transparent') return CMDS.clearLayer(); const l = activeLayer(); beginEdit(l); const c = l.ctx; c.globalCompositeOperation = l.lockAlpha ? 'source-atop' : 'source-over'; c.fillStyle = strokeColor(); c.fillRect(0, 0, doc.w, doc.h); resetCtx(c); endEdit(null); dirty(); },
+  flipLayerH() { flipLayer(true); }, flipLayerV() { flipLayer(false); },
+  newLayer: () => addLayer(),
+  dupLayer() { const a = activeLayer(); structChange(() => { const l = newLayerObj(a.anim ? `${a.name} (quadro ${a.cur + 1})` : a.name + ' (cópia)'); l.ctx.drawImage(a.canvas, 0, 0); Object.assign(l, { opacity: a.opacity, blend: a.blend, clip: a.clip, lockAlpha: a.lockAlpha }); doc.layers.splice(doc.layers.indexOf(a) + 1, 0, l); doc.activeId = l.id; }); },
+  mergeDown() {
+    const a = activeLayer(), i = doc.layers.indexOf(a); if (i < 1) { toast('Não há camada abaixo para mesclar.'); return; }
+    if (a.anim || doc.layers[i - 1].anim) { toast('Camadas de animação não podem ser mescladas.'); return; }
+    const below = doc.layers[i - 1]; const snap = mk(doc.w, doc.h); snap.getContext('2d').drawImage(below.canvas, 0, 0);
+    let pxe;
+    structChange(() => {
+      if (a.visible) {
+        let src = a.canvas;
+        if (a.clip) { const t = buf.tmpX; resetCtx(t); t.clearRect(0, 0, doc.w, doc.h); t.drawImage(a.canvas, 0, 0); t.globalCompositeOperation = 'destination-in'; t.drawImage(below.canvas, 0, 0); resetCtx(t); src = buf.tmp; }
+        const c = below.ctx; c.globalAlpha = a.opacity; c.globalCompositeOperation = a.blend === 'source-over' && a.clip ? 'source-atop' : a.blend; c.drawImage(src, 0, 0); resetCtx(c);
+      }
+      doc.layers.splice(i, 1); doc.activeId = below.id; pxe = pxEntryFull(below, snap);
+    }, () => []);
+    const e = hist.undo[hist.undo.length - 1]; e.items.unshift(pxe); hist.bytes += pxe.bytes; drawThumb(below);
+  },
+  deleteLayer() { if (doc.layers.length < 2) { toast('O desenho precisa de pelo menos uma camada.'); return; } const a = activeLayer(), i = doc.layers.indexOf(a); structChange(() => { doc.layers.splice(i, 1); doc.activeId = doc.layers[Math.max(0, i - 1)].id; }); },
+  layerUp() { const a = activeLayer(), i = doc.layers.indexOf(a); if (i >= doc.layers.length - 1) return; structChange(() => { doc.layers.splice(i, 1); doc.layers.splice(i + 1, 0, a); }); },
+  layerDown() { const a = activeLayer(), i = doc.layers.indexOf(a); if (i <= 0) return; structChange(() => { doc.layers.splice(i, 1); doc.layers.splice(i - 1, 0, a); }); },
+  toggleClip() { const a = activeLayer(); if (doc.layers.indexOf(a) === 0) { toast('A camada mais baixa não tem onde recortar.'); return; } structChange(() => { a.clip = !a.clip; }); toast(a.clip ? 'Recortando na camada de baixo' : 'Recorte desativado'); },
+  toggleLock() { const a = activeLayer(); structChange(() => { a.lockAlpha = !a.lockAlpha; }); toast(a.lockAlpha ? 'Pixels transparentes bloqueados' : 'Pixels transparentes liberados'); },
+  shadeLayer() {
+    if (doc.layers.indexOf(activeLayer()) === 0) { toast('Selecione a camada que vai receber sombra (não o papel).'); return; }
+    addLayer('Sombra', { blend: 'multiply', clip: true, opacity: .8 }); setColor('#6a5a9a'); selectTool('shade'); toolById('shade').cur = 1; renderPresets(false); renderProps(true);
+    toast('Camada de sombra criada: ela só aparece sobre a camada de baixo');
+  },
+  lightLayer() {
+    if (doc.layers.indexOf(activeLayer()) === 0) { toast('Selecione a camada que vai receber luz (não o papel).'); return; }
+    addLayer('Luz', { blend: 'screen', clip: true, opacity: .8 }); setColor('#ffe2a6'); selectTool('shade'); toolById('shade').cur = 3; renderPresets(false); renderProps(true);
+    toast('Camada de luz criada: pinte os pontos de brilho');
+  },
+  autoShade: openAutoShade, dropShadow, glowLayer,
+  fit: () => fitView(true), actual() { animView(() => zoomAt(1, view.w / 2, view.h / 2)); },
+  zoomIn() { animView(() => zoomAt(view.zoom * 1.25, view.w / 2, view.h / 2), 200); }, zoomOut() { animView(() => zoomAt(view.zoom / 1.25, view.w / 2, view.h / 2), 200); },
+  rotL() { animView(() => rotateBy(-15), 220); }, rotR() { animView(() => rotateBy(15), 220); }, rotReset() { animView(() => rotateBy(-view.rot), 300); },
+  flipView() { animView(() => { const cx = view.w / 2, cy = view.h / 2, d = toDoc(cx, cy); view.fx = view.fx < 0 ? 1 : -1; const s = toScreen(d.x, d.y); view.panX += cx - s.x; view.panY += cy - s.y; }, 320); },
+};
+function flipLayer(h) { const l = activeLayer(); beginEdit(l); const c = l.ctx; c.clearRect(0, 0, doc.w, doc.h); c.setTransform(h ? -1 : 1, 0, 0, h ? 1 : -1, h ? doc.w : 0, h ? 0 : doc.h); c.drawImage(buf.before, 0, 0); resetCtx(c); endEdit(null); dirty(); }
+function run(cmd) { closeMenus(); const f = CMDS[cmd]; if (f) f(); }
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-cmd]'); if (b) { run(b.dataset.cmd); return; }
+  const m = e.target.closest('.menu > button');
+  if (m) { const menu = m.parentElement, open = menu.classList.contains('open'); closeMenus(); if (!open) menu.classList.add('open'); return; }
+  if (!e.target.closest('.menu')) closeMenus();
+});
+document.querySelectorAll('.menu > button').forEach(b => b.addEventListener('mouseenter', () => { if (document.querySelector('.menu.open') && !b.parentElement.classList.contains('open')) { closeMenus(); b.parentElement.classList.add('open'); } }));
+function closeMenus() { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); }
+function closeDrawers() { $('#sub').classList.remove('open'); $('#right').classList.remove('open'); }
+$('#toggleSub').onclick = () => { $('#right').classList.remove('open'); $('#sub').classList.toggle('open'); refreshBigPreview(false); };
+$('#toggleRight').onclick = () => { $('#sub').classList.remove('open'); $('#right').classList.toggle('open'); navDirty = true; needRender = true; };
+$('#docName').onclick = () => openRenameDoc();
+window.addEventListener('resize', moveToolInd);
+
+/* ---------- Toast e modais ---------- */
+let toastT = 0;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('show'); void t.offsetWidth; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2400); }
+function modal(build) {
+  const m = document.createElement('div'); m.className = 'modal'; const d = document.createElement('div'); d.className = 'dialog'; d.setAttribute('role', 'dialog'); m.appendChild(d);
+  const close = () => m.remove(); m.addEventListener('pointerdown', e => { if (e.target === m) close(); });
+  m.addEventListener('keydown', e => { if (e.key === 'Escape') close(); e.stopPropagation(); });
+  build(d, close); document.body.appendChild(m); const f = d.querySelector('input[type=text],button.primary'); if (f) { f.focus(); if (f.select) f.select(); } return close;
+}
+function openNewDialog() {
+  modal((d, close) => {
+    d.innerHTML = `<h2>Novo desenho</h2>
+      <label class="blk" for="nname">Nome<input type="text" id="nname" maxlength="60" value="Sem título"></label>
+      <div class="presets-grid">
+        <button type="button" data-w="1600" data-h="1200">Ilustração<small>1600 × 1200</small></button>
+        <button type="button" data-w="1800" data-h="2560">Página de mangá<small>1800 × 2560</small></button>
+        <button type="button" data-w="1920" data-h="1080">Tela 16:9<small>1920 × 1080</small></button>
+        <button type="button" data-w="2048" data-h="2048">Quadrado<small>2048 × 2048</small></button>
+      </div>
+      <div class="row"><label for="nw">Largura (px)<input type="number" id="nw" min="64" max="4096" value="${doc.w}"></label>
+      <label for="nh">Altura (px)<input type="number" id="nh" min="64" max="4096" value="${doc.h}"></label></div>
+      <div class="row"><label for="npaper">Papel<select id="npaper"><option value="#ffffff">Branco</option><option value="#f4efe6">Creme</option><option value="">Transparente</option></select></label></div>
+      <p class="hint">O desenho atual continua guardado em Meus desenhos.</p>
+      <div class="actions"><button type="button" class="btn" id="ncancel">Cancelar</button><button type="button" class="btn primary" id="nok">Criar</button></div>`;
+    d.querySelectorAll('.presets-grid button').forEach(b => b.onclick = () => { d.querySelector('#nw').value = b.dataset.w; d.querySelector('#nh').value = b.dataset.h; });
+    d.querySelector('#ncancel').onclick = close;
+    d.querySelector('#nok').onclick = async () => {
+      const w = clamp(+d.querySelector('#nw').value || 1600, 64, 4096), h = clamp(+d.querySelector('#nh').value || 1200, 64, 4096);
+      const name = d.querySelector('#nname').value.trim() || 'Sem título';
+      close(); await flushSave(); createDoc(w, h, d.querySelector('#npaper').value, false, name); closeGallery(); await saveNow(); toast(`Novo desenho: ${name}`);
+    };
+  });
+}
+function openRenameDoc(id, current, after) {
+  const target = id || doc.id, cur = current || doc.name;
+  modal((d, close) => {
+    d.innerHTML = `<h2>Renomear desenho</h2><label class="blk" for="rn">Nome<input type="text" id="rn" maxlength="60"></label>
+      <div class="actions"><button type="button" class="btn" id="rnc">Cancelar</button><button type="button" class="btn primary" id="rno">Salvar nome</button></div>`;
+    const inp = d.querySelector('#rn'); inp.value = cur;
+    const ok = async () => { const v = inp.value.trim().slice(0, 60); close(); if (!v || v === cur) return; await renameDoc(target, v); if (after) after(); toast('Nome salvo'); };
+    d.querySelector('#rnc').onclick = close; d.querySelector('#rno').onclick = ok; inp.onkeydown = e => { if (e.key === 'Enter') ok(); };
+  });
+}
+
+/* ---------- Documento ---------- */
+function setDocName(n) { doc.name = n; $('#docName').textContent = n; $('#docName').title = 'Renomear desenho: ' + n; }
+function createDoc(w, h, paper, sample, name, mode) {
+  doc = { id: newId(), name: '', created: Date.now(), w, h, layers: [], activeId: 0, nextId: 1, anim: { fps: 8, onion: true } };
+  setupBuffers(); knownLayerIds = null; setDocName(name || 'Sem título');
+  const p = newLayerObj('Papel'); if (paper) { p.ctx.fillStyle = paper; p.ctx.fillRect(0, 0, w, h); } doc.layers.push(p);
+  if (sample) {
+    const s = newLayerObj('Rascunho (exemplo)'); s.opacity = .55; drawSampleSketch(s.ctx, w, h); doc.layers.push(s);
+    doc.layers.push(newLayerObj('Cor base'));
+  }
+  if (mode) buildModeLayers(mode);
+  else { const a = newLayerObj('Arte-final'); doc.layers.push(a); doc.activeId = a.id; }
+  animPlaying = false; knownFrames = null;
+  resetHistory(); $('#docSize').textContent = `${w} × ${h} px`;
+  renderLayers(); fitView(false); dirty(); scheduleSave(); setTimeline(!!animLayer());
+}
+function drawSampleSketch(c, w, h) {
+  const cx = w * .5, cy = h * .4, R = Math.min(w, h) * .18, rnd = (a) => (Math.random() - .5) * a;
+  c.strokeStyle = '#3c8dd9'; c.lineCap = 'round';
+  for (let k = 0; k < 3; k++) {
+    c.lineWidth = 2.2 - k * .5; c.globalAlpha = .8 - k * .2;
+    c.beginPath(); for (let i = 0; i <= 64; i++) { const a = i / 64 * Math.PI * 2.05, rr = R + rnd(6) + k * 3; const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr * 1.08; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke();
+  }
+  c.globalAlpha = .7; c.lineWidth = 1.6;
+  c.beginPath(); c.moveTo(cx - R * .05, cy - R * 1.15); c.quadraticCurveTo(cx + R * .12, cy + R * .2, cx, cy + R * 1.5); c.stroke();
+  c.beginPath(); c.moveTo(cx - R * 1.05, cy + R * .05); c.quadraticCurveTo(cx, cy + R * .3, cx + R * 1.05, cy + R * .05); c.stroke();
+  c.beginPath(); c.moveTo(cx - R * .55, cy + R * 1.05); c.quadraticCurveTo(cx, cy + R * 1.6, cx + R * .6, cy + R * 1.0); c.stroke();
+  c.lineWidth = 2;
+  c.beginPath(); c.moveTo(cx - R * .35, cy + R * 1.35); c.lineTo(cx - R * .4, cy + R * 1.85); c.quadraticCurveTo(cx - R * 1.6, cy + R * 2, cx - R * 2.2, cy + R * 2.9); c.stroke();
+  c.beginPath(); c.moveTo(cx + R * .35, cy + R * 1.35); c.lineTo(cx + R * .4, cy + R * 1.85); c.quadraticCurveTo(cx + R * 1.6, cy + R * 2, cx + R * 2.2, cy + R * 2.9); c.stroke();
+  c.globalAlpha = .5; c.lineWidth = 1.2;
+  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * R * .42, cy + R * .12, R * .2, R * .1, 0, 0, TAU); c.stroke(); }
+  c.globalAlpha = 1;
+}
+async function canvasToBlob(c, type = 'image/png', q) { return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('blob')), type, q)); }
+async function blobToImage(b) { const u = URL.createObjectURL(b); try { const img = new Image(); img.src = u; await img.decode(); return img; } finally { setTimeout(() => URL.revokeObjectURL(u), 1000); } }
+
+/* ---------- Abrir / salvar arquivos ---------- */
+let downloadsP;
+try { downloadsP = window.claude && window.claude.use ? window.claude.use('downloads').catch(() => null) : Promise.resolve(null); } catch { downloadsP = Promise.resolve(null); }
+async function offerFile(filename, data, fallbackImgUrl) {
+  const dl = await downloadsP;
+  if (!dl && !window.claude) { // fora do Claude (ex.: GitHub Pages): download comum do navegador
+    try { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); toast('Arquivo salvo: ' + filename); return; } catch { }
+  }
+  if (dl) {
+    try { await dl.save({ filename, data }); toast('Arquivo salvo: ' + filename); return; }
+    catch (err) {
+      const code = err && err.code;
+      if (code === 'declined') { toast('Salvamento cancelado.'); return; }
+      if (code === 'rate_limited') { toast('Já existe um pedido de salvamento aberto. Tente de novo em instantes.'); return; }
+      if (code === 'host_unavailable') { toast('Este app não consegue salvar arquivos. Abra o desenho no navegador ou no computador.'); return; }
+    }
+  }
+  if (fallbackImgUrl) {
+    modal((d, close) => { d.innerHTML = `<h2>Exportar PNG</h2><p class="hint">Clique com o botão direito na imagem (ou toque e segure) e escolha "Salvar imagem".</p><img alt="Desenho exportado"><div class="actions"><button type="button" class="btn primary">Fechar</button></div>`; d.querySelector('img').src = fallbackImgUrl; d.querySelector('button').onclick = close; });
+  } else toast('Salvar arquivos não está disponível nesta visualização. O desenho continua guardado em Meus desenhos.');
+}
+const safeName = n => (n || 'desenho').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40) || 'desenho';
+async function exportPng() { compose(true); needCompose = true; const blob = await canvasToBlob(buf.comp); offerFile(`inkline-${safeName(doc.name)}.png`, blob, buf.comp.toDataURL('image/png')); }
+function serialize() {
+  return { app: 'traco-studio', v: 3, name: doc.name, anim: doc.anim, w: doc.w, h: doc.h, active: doc.layers.indexOf(activeLayer()),
+    layers: doc.layers.map(l => ({ name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, clip: l.clip, lockAlpha: l.lockAlpha, data: l.canvas.toDataURL('image/png'), ...(l.anim ? { anim: true, cur: l.cur, frames: l.frames.map(f => f.canvas.toDataURL('image/png')) } : {}) })) };
+}
+async function saveProject() { const json = JSON.stringify(serialize()); offerFile(`inkline-${safeName(doc.name)}.json`, new Blob([json], { type: 'application/json' })); }
+async function loadProject(obj, fallbackName) {
+  if (!obj || obj.app !== 'traco-studio' || !Array.isArray(obj.layers)) throw new Error('formato');
+  const w = clamp(obj.w | 0, 1, 8192), h = clamp(obj.h | 0, 1, 8192);
+  const loadUrl = async u => { if (typeof u !== 'string' || !u.startsWith('data:image/')) return null; const img = new Image(); img.src = u; await img.decode(); return img; };
+  const imgs = await Promise.all(obj.layers.map(l => l.anim && Array.isArray(l.frames) ? Promise.all(l.frames.map(loadUrl)) : loadUrl(l.data)));
+  animPlaying = false; knownFrames = null;
+  doc = { id: newId(), name: '', created: Date.now(), w, h, layers: [], activeId: 0, nextId: 1, anim: { fps: 8, onion: true } }; setupBuffers(); knownLayerIds = null;
+  setDocName(String(obj.name || fallbackName || 'Projeto importado').slice(0, 60));
+  if (obj.anim) doc.anim = Object.assign({ fps: 8, onion: true }, obj.anim);
+  obj.layers.forEach((s, i) => doc.layers.push(layerFromImages(s, imgs[i])));
+  if (!doc.layers.length) doc.layers.push(newLayerObj('Camada 1'));
+  doc.activeId = (doc.layers[obj.active] || doc.layers[doc.layers.length - 1]).id;
+  resetHistory(); $('#docSize').textContent = `${w} × ${h} px`; renderLayers(); fitView(false); dirty(); setTimeline(!!animLayer());
+}
+async function importImageFile(file, name) {
+  try {
+    const img = await blobToImage(file);
+    structChange(() => {
+      const l = newLayerObj((name || 'Imagem').replace(/\.[a-z0-9]+$/i, '').slice(0, 60));
+      const s = Math.min(1, doc.w / img.naturalWidth, doc.h / img.naturalHeight), w = img.naturalWidth * s, h = img.naturalHeight * s;
+      l.ctx.imageSmoothingQuality = 'high'; l.ctx.drawImage(img, (doc.w - w) / 2, (doc.h - h) / 2, w, h);
+      doc.layers.splice(doc.layers.indexOf(activeLayer()) + 1, 0, l); doc.activeId = l.id;
+    });
+    toast('Imagem adicionada como nova camada');
+  } catch { toast('Não foi possível ler essa imagem. Tente um PNG ou JPG.'); }
+}
+async function openFile(file) {
+  if (!file) return;
+  if (/\.json$/i.test(file.name) || file.type === 'application/json') {
+    try { const obj = JSON.parse(await file.text()); await flushSave(); await loadProject(obj, file.name.replace(/\.json$/i, '')); closeGallery(); await saveNow(); toast('Projeto aberto e guardado em Meus desenhos'); }
+    catch { toast('Esse arquivo não é um projeto do Inkline.'); }
+  } else if (file.type.startsWith('image/')) { closeGallery(); importImageFile(file, file.name); }
+  else toast('Abra uma imagem (PNG, JPG, WebP) ou um projeto .json.');
+}
+$('#fileIn').addEventListener('change', e => { openFile(e.target.files[0]); e.target.value = ''; });
+stage.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('drop'); });
+stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+stage.addEventListener('drop', e => { e.preventDefault(); stage.classList.remove('drop'); openFile(e.dataTransfer.files[0]); });
+window.addEventListener('paste', e => { const it = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/')); if (it) { e.preventDefault(); importImageFile(it.getAsFile(), 'Colado'); } });
+
+/* ---------- Meus desenhos: armazenamento (IndexedDB, só neste navegador) ---------- */
+let idb = null, saveTimer = 0, saving = false, saveFailedOnce = false;
+function openIdb() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open('traco-studio', 2);
+      r.onupgradeneeded = () => { const db = r.result; for (const s of ['doc', 'docs', 'meta']) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s); };
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null); setTimeout(() => res(null), 4000);
+    } catch { res(null); }
+  });
+}
+function idbReq(store, mode, fn) { return new Promise((res, rej) => { try { const tx = idb.transaction(store, mode), r = fn(tx.objectStore(store)); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); } catch (e) { rej(e); } }); }
+const idbGet = (s, k) => idbReq(s, 'readonly', st => st.get(k));
+const idbPut = (s, v, k) => idbReq(s, 'readwrite', st => st.put(v, k));
+c
