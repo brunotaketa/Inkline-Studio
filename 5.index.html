@@ -1,1 +1,150 @@
+"use strict";
+/* Inkline — Formas das pontas dos pincéis e as texturas (papel, tijolos, telhas…). */
+/* ---------- Motor de pincel: pontas (máscara + sombreado) ----------
+   Cada ponta é uma máscara branca (forma) e, opcionalmente, uma camada de sombreado com preto/branco
+   semitransparente que dá volume (janelas acesas, facetas de joias, luz em árvores). Formas de cenário
+   nascem do centro para cima, então prédios e árvores "ficam em pé" sobre o traço. */
+const W8 = a => `rgba(255,255,255,${a})`, K8 = a => `rgba(0,0,0,${a})`;
+function poly(x, pts) { x.beginPath(); pts.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); x.closePath(); }
+function circ(x, cx, cy, r) { x.moveTo(cx + r, cy); x.arc(cx, cy, r, 0, TAU); }
+function building(v) {
+  const R = mulberry(100 + v * 7), w = .3 + R() * .3, h = .58 + R() * .38;
+  return { w, h, R, kind: v };
+}
+const SHAPES = {
+  square: { m: x => x.fillRect(-1, -1, 2, 2) },
+  bristle: { m: x => { const R = mulberry(7); for (let i = 0; i < 26; i++) { const yy = -1 + 2 * (i + .5) / 26 + (R() - .5) * .05; x.globalAlpha = .35 + R() * .65; x.beginPath(); x.ellipse((R() - .5) * .35, yy, .11 + R() * .1, .045 + R() * .03, 0, 0, TAU); x.fill(); } } },
+  star: { m: x => { const p = []; for (let i = 0; i < 10; i++) { const r = i % 2 ? .42 : 1, a = -Math.PI / 2 + i * Math.PI / 5; p.push([Math.cos(a) * r, Math.sin(a) * r]); } poly(x, p); x.fill(); },
+    o: x => { x.fillStyle = W8(.3); poly(x, [[0, -1], [0, 0], [-.95, -.31]]); x.fill(); x.fillStyle = K8(.18); poly(x, [[0, 0], [.59, .81], [.95, -.31]]); x.fill(); } },
+  sparkle: { m: x => { x.beginPath(); x.moveTo(0, -1); x.quadraticCurveTo(.12, -.12, 1, 0); x.quadraticCurveTo(.12, .12, 0, 1); x.quadraticCurveTo(-.12, .12, -1, 0); x.quadraticCurveTo(-.12, -.12, 0, -1); x.fill(); } },
+  heart: { m: x => { x.beginPath(); x.moveTo(0, .9); x.bezierCurveTo(-1.3, 0, -.8, -1.1, 0, -.45); x.bezierCurveTo(.8, -1.1, 1.3, 0, 0, .9); x.fill(); },
+    o: x => { x.fillStyle = W8(.45); x.beginPath(); x.ellipse(-.45, -.45, .16, .09, -.6, 0, TAU); x.fill(); } },
+  leaf: { m: x => { x.beginPath(); x.moveTo(-1, 0); x.quadraticCurveTo(0, -.62, 1, 0); x.quadraticCurveTo(0, .62, -1, 0); x.fill(); x.globalCompositeOperation = 'destination-out'; x.lineWidth = .06; x.beginPath(); x.moveTo(-.85, 0); x.lineTo(.8, 0); x.stroke(); },
+    o: x => { x.fillStyle = K8(.2); x.fillRect(-1, 0, 2, 1); } },
+  blade: { m: x => { x.beginPath(); x.moveTo(-.13, 1); x.quadraticCurveTo(-.06, 0, .08, -1); x.quadraticCurveTo(.05, 0, .15, 1); x.closePath(); x.fill(); } },
+  flake: { m: x => { x.lineWidth = .13; x.lineCap = 'round'; for (let i = 0; i < 3; i++) { x.save(); x.rotate(i * Math.PI / 3); x.beginPath(); x.moveTo(-.95, 0); x.lineTo(.95, 0); for (const s of [-1, 1]) { x.moveTo(s * .55, 0); x.lineTo(s * .8, .22); x.moveTo(s * .55, 0); x.lineTo(s * .8, -.22); } x.stroke(); x.restore(); } } },
+  flower: { m: x => { for (let i = 0; i < 5; i++) { const a = i * TAU / 5 - Math.PI / 2; x.beginPath(); x.ellipse(Math.cos(a) * .52, Math.sin(a) * .52, .45, .3, a, 0, TAU); x.fill(); } },
+    o: x => { x.fillStyle = W8(.6); x.beginPath(); x.arc(0, 0, .22, 0, TAU); x.fill(); x.fillStyle = K8(.15); x.beginPath(); x.arc(0, 0, .5, .3, 1.9); x.lineTo(0, 0); x.fill(); } },
+  ring: { m: x => { x.lineWidth = .16; x.beginPath(); x.arc(0, 0, .9, 0, TAU); x.stroke(); x.globalAlpha = .7; x.beginPath(); x.arc(-.35, -.35, .14, 0, TAU); x.fill(); } },
+  building: { variants: 4,
+    m: (x, v) => { const b = building(v); x.fillRect(-b.w, -b.h, b.w * 2, b.h);
+      if (v === 1) x.fillRect(-b.w * .6, -b.h - .14, b.w * 1.2, .15);
+      if (v === 2) { x.fillRect(-.02, -b.h - .3, .04, .31); x.fillRect(-b.w * .4, -b.h - .08, b.w * .8, .09); }
+      if (v === 3) poly(x, [[-b.w, -b.h + .01], [0, -b.h - .22], [b.w, -b.h + .01]]), x.fill(); },
+    o: (x, v) => { const b = building(v), R = b.R, cols = Math.max(2, Math.round(b.w * 2 / .15)), rows = Math.max(3, Math.round(b.h / .1));
+      const cw = b.w * 2 / cols, rh = (b.h - .06) / rows;
+      for (let c = 0; c < cols; c++) for (let r = 0; r < rows - 1; r++) { x.fillStyle = R() > .35 ? W8(.62) : K8(.28); x.fillRect(-b.w + c * cw + cw * .25, -b.h + .05 + r * rh + rh * .2, cw * .5, rh * .55); }
+      x.fillStyle = K8(.3); x.fillRect(-b.w * .25, -rh * .8, b.w * .5, rh * .8);
+      x.fillStyle = K8(.2); x.fillRect(b.w * .45, -1.2, 1, 1.3); } },
+  house: { m: x => { x.fillRect(-.6, -.55, 1.2, .55); poly(x, [[-.75, -.53], [0, -1], [.75, -.53]]); x.fill(); x.fillRect(.32, -.95, .14, .3); },
+    o: x => { x.fillStyle = K8(.32); poly(x, [[-.75, -.53], [0, -1], [.75, -.53]]); x.fill(); x.fillRect(.32, -.95, .14, .3);
+      x.fillStyle = K8(.45); x.fillRect(-.12, -.32, .24, .32); x.fillStyle = W8(.6); x.fillRect(-.46, -.42, .22, .16); x.fillRect(.24, -.42, .22, .16); x.fillStyle = K8(.15); x.fillRect(.2, -.55, .4, .55); } },
+  tree: { m: x => { x.fillRect(-.06, -.45, .12, .45); x.beginPath(); circ(x, 0, -.66, .32); circ(x, -.26, -.5, .23); circ(x, .26, -.5, .23); circ(x, 0, -.88, .2); circ(x, -.18, -.78, .2); circ(x, .2, -.76, .2); x.fill(); },
+    o: x => { x.fillStyle = K8(.45); x.fillRect(-.06, -.3, .12, .3);
+      const g = x.createRadialGradient(-.14, -.82, 0, -.14, -.82, .45); g.addColorStop(0, W8(.38)); g.addColorStop(1, W8(0)); x.fillStyle = g; x.fillRect(-1, -1, 2, 1);
+      x.fillStyle = K8(.22); x.beginPath(); x.ellipse(.16, -.42, .34, .14, 0, 0, TAU); x.fill(); } },
+  pine: { m: x => { x.fillRect(-.05, -.22, .1, .22); poly(x, [[-.46, -.18], [0, -.6], [.46, -.18]]); x.fill(); poly(x, [[-.37, -.42], [0, -.8], [.37, -.42]]); x.fill(); poly(x, [[-.27, -.64], [0, -1], [.27, -.64]]); x.fill(); },
+    o: x => { x.fillStyle = K8(.45); x.fillRect(-.05, -.18, .1, .18); x.fillStyle = K8(.2); x.fillRect(0, -1, 1, .82); x.fillStyle = W8(.15); x.fillRect(-.5, -1, .5, .8); } },
+  bush: { m: x => { x.beginPath(); circ(x, -.36, -.24, .26); circ(x, 0, -.34, .34); circ(x, .36, -.24, .26); x.fill(); x.fillRect(-.55, -.24, 1.1, .24); },
+    o: x => { const g = x.createRadialGradient(-.15, -.5, 0, -.15, -.5, .5); g.addColorStop(0, W8(.35)); g.addColorStop(1, W8(0)); x.fillStyle = g; x.fillRect(-1, -1, 2, 1); x.fillStyle = K8(.22); x.fillRect(-1, -.1, 2, .2); } },
+  cloud: { m: x => { x.beginPath(); circ(x, -.45, .1, .3); circ(x, -.12, -.12, .4); circ(x, .3, -.02, .35); circ(x, .58, .16, .24); x.fill(); x.fillRect(-.6, .05, 1.2, .34); },
+    o: x => { x.fillStyle = K8(.14); x.fillRect(-1, .18, 2, 1); x.fillStyle = W8(.35); x.beginPath(); x.ellipse(-.15, -.3, .3, .12, 0, 0, TAU); x.fill(); } },
+  rock: { variants: 3,
+    m: (x, v) => { const R = mulberry(300 + v * 11), n = 7 + v, p = []; for (let i = 0; i < n; i++) { const a = i / n * TAU, r = .6 + R() * .3; p.push([Math.cos(a) * r, Math.min(.55, Math.sin(a) * r * .8)]); } poly(x, p); x.fill(); },
+    o: (x, v) => { x.fillStyle = W8(.28); poly(x, [[-1, -1], [.3, -1], [-.1, -.05], [-1, .2]]); x.fill(); x.fillStyle = K8(.3); poly(x, [[1, -.2], [1, 1], [-.4, 1], [.15, .1]]); x.fill(); } },
+  fence: { m: x => { x.fillRect(-.09, -.85, .18, .85); poly(x, [[-.09, -.85], [0, -1], [.09, -.85]]); x.fill(); x.fillRect(-1, -.68, 2, .1); x.fillRect(-1, -.32, 2, .1); },
+    o: x => { x.fillStyle = K8(.22); x.fillRect(-1, -.68, 2, .1); x.fillRect(-1, -.32, 2, .1); x.fillStyle = W8(.2); x.fillRect(-.09, -.95, .06, .95); } },
+  rail: { m: x => { x.fillRect(-.13, -.75, .26, 1.5); x.fillRect(-1, -.53, 2, .1); x.fillRect(-1, .43, 2, .1); },
+    o: x => { x.fillStyle = K8(.42); x.fillRect(-.13, -.75, .26, .22); x.fillRect(-.13, -.43, .26, .86); x.fillRect(-.13, .53, .26, .22); x.fillStyle = W8(.35); x.fillRect(-1, -.53, 2, .03); x.fillRect(-1, .43, 2, .03); } },
+  road: { m: x => x.fillRect(-1, -.56, 2, 1.12),
+    o: x => { x.fillStyle = W8(.8); x.fillRect(-1, -.5, 2, .05); x.fillRect(-1, .45, 2, .05); x.fillStyle = W8(.9); x.fillRect(-.32, -.035, .64, .07); } },
+  lamp: { m: x => { x.fillRect(-.025, -.92, .05, .92); x.fillRect(-.08, -.1, .16, .1); x.lineWidth = .04; x.beginPath(); x.moveTo(0, -.9); x.quadraticCurveTo(.05, -1, .27, -.96); x.stroke(); x.beginPath(); x.ellipse(.3, -.9, .11, .055, 0, 0, TAU); x.fill(); },
+    o: x => { x.fillStyle = W8(.95); x.beginPath(); x.ellipse(.3, -.88, .09, .035, 0, 0, TAU); x.fill(); x.fillStyle = W8(.2); x.fillRect(-.025, -.92, .02, .82); } },
+  gem: { variants: 2,
+    m: (x, v) => { if (v === 0) { const p = []; for (let i = 0; i < 8; i++) { const a = i / 8 * TAU + Math.PI / 8; p.push([Math.cos(a) * .9, Math.sin(a) * .9]); } poly(x, p); x.fill(); }
+      else { poly(x, [[-.9, -.25], [-.5, -.62], [.5, -.62], [.9, -.25], [0, .9]]); x.fill(); } },
+    o: (x, v) => { if (v === 0) { for (let i = 0; i < 8; i++) { const a = i / 8 * TAU + Math.PI / 8, b = (i + 1) / 8 * TAU + Math.PI / 8; x.fillStyle = i % 2 ? W8(.4) : K8(.25); poly(x, [[Math.cos(a) * .9, Math.sin(a) * .9], [Math.cos(b) * .9, Math.sin(b) * .9], [Math.cos(b) * .45, Math.sin(b) * .45], [Math.cos(a) * .45, Math.sin(a) * .45]]); x.fill(); }
+        x.fillStyle = W8(.18); const p = []; for (let i = 0; i < 8; i++) { const a = i / 8 * TAU + Math.PI / 8; p.push([Math.cos(a) * .45, Math.sin(a) * .45]); } poly(x, p); x.fill();
+        x.fillStyle = W8(.95); x.beginPath(); x.ellipse(-.25, -.3, .12, .05, -.6, 0, TAU); x.fill(); }
+      else { x.fillStyle = W8(.45); poly(x, [[-.5, -.62], [-.2, -.25], [-.9, -.25]]); x.fill(); poly(x, [[.1, -.62], [.5, -.62], [.3, -.25]]); x.fill();
+        x.fillStyle = K8(.3); poly(x, [[0, .9], [.9, -.25], [.3, -.25]]); x.fill(); x.fillStyle = W8(.25); poly(x, [[0, .9], [-.3, -.25], [-.9, -.25]]); x.fill(); } } },
+  jewel: { m: x => { x.beginPath(); x.ellipse(0, 0, .85, .7, 0, 0, TAU); x.fill(); },
+    o: x => { const g = x.createRadialGradient(0, -.1, 0, 0, -.1, .9); g.addColorStop(0, K8(0)); g.addColorStop(.6, K8(0)); g.addColorStop(1, K8(.45)); x.fillStyle = g; x.fillRect(-1, -1, 2, 2);
+      x.fillStyle = W8(.8); x.beginPath(); x.ellipse(-.3, -.32, .24, .11, -.5, 0, TAU); x.fill(); x.fillStyle = W8(.45); x.beginPath(); x.arc(.38, .3, .07, 0, TAU); x.fill(); } },
+  pearl: { m: x => { x.beginPath(); x.arc(0, 0, .85, 0, TAU); x.fill(); },
+    o: x => { let g = x.createRadialGradient(-.3, -.35, 0, -.3, -.35, 1.1); g.addColorStop(0, W8(.85)); g.addColorStop(.35, W8(.2)); g.addColorStop(.7, W8(0)); x.fillStyle = g; x.fillRect(-1, -1, 2, 2);
+      g = x.createRadialGradient(-.2, -.2, .5, -.2, -.2, 1.2); g.addColorStop(0, K8(0)); g.addColorStop(1, K8(.4)); x.fillStyle = g; x.fillRect(-1, -1, 2, 2); } },
+  chain: { variants: 2, alt: true,
+    m: (x, v) => { if (v === 0) { x.beginPath(); x.ellipse(0, 0, .9, .5, 0, 0, TAU); x.ellipse(0, 0, .58, .22, 0, 0, TAU); x.fill('evenodd'); }
+      else { x.beginPath(); x.moveTo(-.75, -.12); x.lineTo(.75, -.12); x.arc(.75, 0, .12, -Math.PI / 2, Math.PI / 2); x.lineTo(-.75, .12); x.arc(-.75, 0, .12, Math.PI / 2, -Math.PI / 2); x.fill(); } },
+    o: (x, v) => { x.fillStyle = W8(.5); if (v === 0) { x.beginPath(); x.ellipse(0, -.36, .55, .06, 0, 0, TAU); x.fill(); x.fillStyle = K8(.3); x.fillRect(-1, .2, 2, 1); } else { x.fillRect(-.75, -.1, 1.5, .06); x.fillStyle = K8(.3); x.fillRect(-1, .04, 2, 1); } } },
+};
+const tipCache = new Map();
+function getTip(tip, hardness, v) {
+  const key = tip === 'soft' ? 'soft' + Math.round(hardness * 20) : tip + (v || 0);
+  if (tipCache.has(key)) return tipCache.get(key);
+  let out;
+  if (tip === 'soft') {
+    const S = 128, c = mk(S, S), x = c.getContext('2d'), h = Math.round(hardness * 20) / 20, g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, W8(1)); g.addColorStop(clamp(h, 0, .95), W8(1));
+    if (h < .3) g.addColorStop(lerp(.5, .7, h / .3), W8(.42));
+    g.addColorStop(1, W8(0)); x.fillStyle = g; x.fillRect(0, 0, S, S); out = { mask: c, over: null };
+  } else {
+    const def = SHAPES[tip], S = 256;
+    const draw = fn => { const c = mk(S, S), x = c.getContext('2d'); x.translate(S / 2, S / 2); x.scale(S / 2 - 3, S / 2 - 3); x.fillStyle = '#fff'; x.strokeStyle = '#fff'; fn(x, v || 0); return c; };
+    if (!def) out = { mask: draw(x => { x.beginPath(); x.arc(0, 0, 1, 0, TAU); x.fill(); }), over: null };
+    else out = { mask: draw(def.m), over: def.o ? draw(def.o) : null };
+  }
+  tipCache.set(key, out); return out;
+}
 
+/* ---------- Texturas (alfa, repetem a cada 256 px) ---------- */
+function noiseData(S, cell, seed) {
+  const R = mulberry(seed), n = Math.ceil(S / cell), small = mk(n, n), sx = small.getContext('2d'), d = sx.createImageData(n, n);
+  for (let i = 0; i < d.data.length; i += 4) d.data[i + 3] = R() * 255;
+  sx.putImageData(d, 0, 0); const c = mk(S, S), x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.drawImage(small, 0, 0, S, S); return x.getImageData(0, 0, S, S).data;
+}
+const TEX = {};
+const texBuilders = (() => {
+  const S = 256;
+  const build = (fn) => { const c = mk(S, S), x = c.getContext('2d'), d = x.createImageData(S, S); for (let y = 0; y < S; y++) for (let X = 0; X < S; X++) d.data[(y * S + X) * 4 + 3] = clamp(fn(X, y), 0, 1) * 255; x.putImageData(d, 0, 0); return c; };
+  let n1, n2; const N1 = () => n1 || (n1 = noiseData(S, 4, 3)), N2 = () => n2 || (n2 = noiseData(S, 16, 5));
+  const nz = (arr, x, y) => arr[(y * S + x) * 4 + 3] / 255;
+  return {
+    paper: () => { const R = mulberry(11), a = N1(); return build((x, y) => (nz(a, x, y) * .55 + R() * .45 - .22) * 1.9); },
+    charcoal: () => { const R = mulberry(12), a = N1(), b = N2(); return build((x, y) => (nz(b, x, y) * .6 + nz(a, x, y) * .25 + R() * .15 - .38) * 3); },
+    canvas: () => { const R = mulberry(13); return build((x, y) => .55 + .3 * Math.sin(x * TAU / 8) * Math.sin(y * TAU / 8) + .25 * Math.sin((x + y) * TAU / 16) + (R() - .5) * .2); },
+    sand: () => { const R = mulberry(14); return build(() => R() < .38 ? .35 + R() * .65 : R() * .12); },
+    halftone: () => build((x, y) => { const c = 8, dx = (x % c) - c / 2 + .5, dy = (y % c) - c / 2 + .5; return 2.9 - Math.hypot(dx, dy); }),
+    lines: () => build((x, y) => { const v = (x + y) % 7; return v < 2 ? 1 : v < 2.6 ? .4 : 0; }),
+    cross: () => build((x, y) => { const a = (x + y) % 8, b = (x - y + 256) % 8; return a < 1.6 || b < 1.6 ? 1 : 0; }),
+    bricks: () => { const a = N1(); return build((x, y) => { const row = Math.floor(y / 16), off = (row % 2) * 16, bx = (x + off) % 32, by = y % 16;
+      if (bx < 2 || by < 2) return .14; const id = (Math.floor(((x + off) % 256) / 32) * 7 + row * 13) % 10; return .74 + id * .025 - nz(a, x, y) * .18 + (by < 4 ? .08 : 0); }); },
+    tiles: () => build((x, y) => { const lx = x % 32, ly = y % 32; if (lx < 2 || ly < 2) return .2; if (lx < 5 || ly < 5) return 1; if (lx > 28 || ly > 28) return .74; return .9; }),
+    wood: () => { const a = N2(); return build((x, y) => { if (y % 64 < 2) return .18; const end = (Math.floor(y / 64) * 97 % 256); if (Math.abs(x - end) < 1.5) return .25;
+      return .62 + .26 * Math.sin((y % 64) * TAU * 3 / 64 + 2.2 * Math.sin(x * TAU / 128) + nz(a, x, y) * 3) - nz(a, x, y) * .1; }); },
+    stone: () => { const R = mulberry(21), P = []; for (let i = 0; i < 22; i++) P.push([R() * 256, R() * 256, R()]); const a = N1();
+      return build((x, y) => { let d1 = 1e9, d2 = 1e9, k = 0; for (let i = 0; i < P.length; i++) { let dx = Math.abs(x - P[i][0]), dy = Math.abs(y - P[i][1]); if (dx > 128) dx = 256 - dx; if (dy > 128) dy = 256 - dy; const d = Math.hypot(dx, dy); if (d < d1) { d2 = d1; d1 = d; k = i; } else if (d < d2) d2 = d; }
+        if (d2 - d1 < 3) return .1; return .7 + P[k][2] * .2 - d1 / 60 * .25 - nz(a, x, y) * .12; }); },
+    roof: () => build((x, y) => { const row = Math.floor(y / 16), off = (row % 2) * 16, lx = (x + off) % 32, ly = y % 16, d = Math.hypot(lx - 16, ly);
+      if (d > 16.5) return .85 - ly / 40; if (d > 15) return .15; return .45 + .5 * (d / 16); }),
+    mesh: () => build((x, y) => { const a = (x + y) % 16, b = (x - y + 256) % 16; return a < 1.8 || b < 1.8 ? 1 : 0; }),
+    windows: () => { const R = mulberry(31), lit = []; for (let i = 0; i < 64; i++) lit.push(R()); return build((x, y) => { const cx = Math.floor(x / 32), cy = Math.floor(y / 32), lx = x % 32, ly = y % 32;
+      if (lx >= 7 && lx < 25 && ly >= 6 && ly < 26) { if (lx === 15 || lx === 16 || ly === 15) return .55; return lit[(cy * 8 + cx) % 64] > .4 ? 1 : .12; } return ly > 28 ? .4 : .58; }); },
+    foliage: () => { const c = mk(S, S), x = c.getContext('2d'), R = mulberry(41); x.fillStyle = W8(.18); x.fillRect(0, 0, S, S);
+      for (let i = 0; i < 420; i++) { const px = R() * S, py = R() * S, r = 3 + R() * 6, a = R() * TAU; x.fillStyle = W8(.45 + R() * .55);
+        for (const [ox, oy] of [[0, 0], [-S, 0], [S, 0], [0, -S], [0, S]]) { x.beginPath(); x.ellipse(px + ox, py + oy, r, r * .5, a, 0, TAU); x.fill(); } } return c; },
+  };
+})();
+function getTex(name) { if (!TEX[name] && texBuilders[name]) TEX[name] = texBuilders[name](); return TEX[name]; }
+const dabC = mk(128, 128), dabX = dabC.getContext('2d');
+const texCache = new Map();
+function texPattern(ctx, name, str) {
+  const q = Math.round(str * 10) / 10, key = name + q;
+  let c = texCache.get(key);
+  if (!c) { c = getTex(name); if (!c) return null;
+    if (q < 1) { const v = mk(256, 256), x = v.getContext('2d'); x.fillStyle = K8(1 - q); x.fillRect(0, 0, 256, 256); x.globalAlpha = q; x.drawImage(c, 0, 0); c = v; }
+    texCache.set(key, c); }
+  return ctx.createPattern(c, 'repeat');
+}
+    
