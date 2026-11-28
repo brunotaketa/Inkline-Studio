@@ -1,0 +1,248 @@
+"use strict";
+/* Inkline — Barra de ferramentas, lista de subferramentas e painel de propriedades. */
+/* ---------- UI: ferramentas ---------- */
+let toolInd = null;
+function buildTools() {
+  const nav = $('#tools'); nav.innerHTML = '';
+  toolInd = document.createElement('div'); toolInd.className = 'ind'; nav.appendChild(toolInd);
+  let n = 0;
+  for (const t of TOOLS) {
+    if (t.sep) { const s = document.createElement('div'); s.className = 'sep'; nav.appendChild(s); continue; }
+    const b = document.createElement('button'); b.type = 'button'; b.innerHTML = icon(t.icon); b.title = `${t.name} (${t.key})`; b.setAttribute('aria-label', t.name); b.dataset.tool = t.id;
+    b.style.animationDelay = (n++ * 26) + 'ms';
+    b.onclick = () => { selectTool(t.id); if (matchMedia('(max-width: 900px)').matches) { $('#sub').classList.add('open'); $('#right').classList.remove('open'); refreshBigPreview(false); } };
+    nav.appendChild(b);
+  }
+}
+function moveToolInd() {
+  const b = document.querySelector(`#tools button[data-tool="${tool}"]`); if (!b || !toolInd) return;
+  toolInd.style.transform = `translateY(${b.offsetTop}px)`;
+}
+function selectTool(id) {
+  if (stroke || toolState) return;
+  const changed = id !== tool; tool = id;
+  document.querySelectorAll('#tools button').forEach(b => { b.classList.toggle('active', b.dataset.tool === id); if (b.dataset.tool === id && changed) { b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); } });
+  moveToolInd();
+  const t = curTool(); $('#toolName').textContent = t.name;
+  const h = $('#hintOut'); h.textContent = t.hint || ''; h.classList.remove('swap'); void h.offsetWidth; h.classList.add('swap');
+  const brushy = !!(t.presets[0] && (t.presets[0].kind || t.id === 'gradient'));
+  $('#dupPreset').hidden = !brushy; $('#resetPreset').hidden = !brushy;
+  renderPresets(true); renderProps(true); updateCursor(); dirty(false);
+}
+function renderPresets(animate) {
+  const t = curTool(), box = $('#presets'); box.innerHTML = '';
+  t.presets.forEach((p, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = i === t.cur ? 'active' : '';
+    if (animate) b.style.animationDelay = (i * 30) + 'ms'; else b.style.animation = 'none';
+    if (p.kind) { const c = mk(144, 44); b.appendChild(c); drawSample(c, p, animate ? 120 + i * 40 : -1, 16); }
+    else if (t.id === 'gradient') { const c = mk(144, 44); b.appendChild(c); drawGradSample(c, p); }
+    const s = document.createElement('span'); s.textContent = p.name; b.appendChild(s);
+    b.onclick = () => { if (t.cur === i) return; t.cur = i; renderPresets(false); renderProps(true); dirty(false); };
+    box.appendChild(b);
+  });
+  const act = box.children[t.cur]; if (act && !animate) act.scrollIntoView({ block: 'nearest' });
+}
+function drawGradSample(c, p) {
+  const x = c.getContext('2d'), W = c.width, H = c.height;
+  const a = p.shape === 'radial' || p.shape === 'conic' ? { x: W / 2, y: H / 2 } : { x: p.shape === 'reflect' ? W / 2 : 0, y: H / 2 }, b = { x: W, y: H / 2 };
+  drawGradient(x, a, b, p, false, W, H);
+}
+/* Desenha uma amostra do pincel com o próprio motor; delay >= 0 anima o traço sendo desenhado */
+function drawSample(c, p, delay, maxSize) {
+  const x = c.getContext('2d'), W = c.width, H = c.height, token = (c._tok = (c._tok || 0) + 1);
+  const anchored = ['building', 'house', 'tree', 'pine', 'bush', 'lamp', 'blade', 'fence'].includes(p.tip);
+  const sz = Math.min(p.size, anchored ? maxSize * 2.2 : maxSize), k = sz / Math.max(1, p.size);
+  const pr = Object.assign({}, p, { size: sz, stab: 0, taperIn: p.taperIn * k * 2, taperOut: p.taperOut * k * 2, scatter: Math.min(p.scatter, .8),
+    lbevelD: Math.max(1, p.lbevelD * k * 1.5), lglowR: Math.max(2, p.lglowR * k * 1.5), lshadowD: Math.max(1, p.lshadowD * k * 1.5), lshadowB: Math.max(1, p.lshadowB * k * 1.5) });
+  if (p.kind === 'smudge' || p.kind === 'blur') Object.assign(pr, { tip: 'soft', hardness: 0, flow: .22, texture: 'none', ratio: 1 });
+  pr.kind = 'brush';
+  const s = makeStroke(pr, x, p.kind === 'eraser' ? '#8b8794' : (p.lglow > 0 && !p.lbevel ? '#e0645a' : '#26222c'), false, null); s.rng = mulberry(42);
+  const N = 48, pts = [], base = anchored ? H * .86 : H / 2, amp = anchored ? H * .06 : Math.max(0, H / 2 - sz / 2 - 3) * .75;
+  for (let i = 0; i <= N; i++) { const t = i / N; pts.push([sz * .5 + 4 + t * (W - sz - 8), base + Math.sin(t * TAU) * amp, Math.sin(t * Math.PI) * .95 + .05]); }
+  resetCtx(x); x.clearRect(0, 0, W, H);
+  const finish = () => {
+    if (pr.taperOut && s.dabs.length > 1) replayTaper(s, x, W, H);
+    if (pr.wet || hasLighting(pr)) { const a = mk(W, H), b = mk(W, H), ax = a.getContext('2d'), bx = b.getContext('2d');
+      if (pr.wet) wetEdge(s, x, c, a, ax, b, bx);
+      if (hasLighting(pr)) applyLighting(s, x, c, a, ax, b, bx); }
+  };
+  if (delay < 0 || reduced) { pts.forEach(q => strokeTo(s, q[0], q[1], q[2])); finish(); return; }
+  let i = 0; const t0 = performance.now() + delay, dur = 360;
+  const step = now => {
+    if (c._tok !== token) return;
+    if (now < t0) { requestAnimationFrame(step); return; }
+    const target = Math.round(easeOut(Math.min(1, (now - t0) / dur)) * N);
+    while (i <= target) { strokeTo(s, pts[i][0], pts[i][1], pts[i][2]); i++; }
+    if (i <= N) requestAnimationFrame(step); else finish();
+  };
+  requestAnimationFrame(step);
+}
+let prevQueued = false;
+function refreshBigPreview(animate) {
+  const c = $('#bigPrev'), p = curPreset(), t = curTool();
+  const r = c.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2);
+  if (r.width) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); }
+  if (t.id === 'gradient') { drawGradSample(c, p); return; }
+  if (!p.kind) { c.getContext('2d').clearRect(0, 0, c.width, c.height); return; }
+  drawSample(c, p, animate ? 60 : -1, Math.min(48, c.height * .5));
+}
+function queuePreview() { if (prevQueued) return; prevQueued = true; requestAnimationFrame(() => { prevQueued = false; refreshBigPreview(false); renderPresetThumb(); }); }
+function renderPresetThumb() { const t = curTool(), b = $('#presets').children[t.cur], c = b && b.querySelector('canvas'); if (!c) return; if (t.id === 'gradient') drawGradSample(c, curPreset()); else drawSample(c, curPreset(), -1, 16); }
+
+/* ---------- Propriedades ---------- */
+const groupOpen = {};
+function group(title, autoOpen, build, tag) {
+  const g = document.createElement('div'); g.className = 'grp';
+  const open = title in groupOpen ? groupOpen[title] : autoOpen; if (!open) g.classList.add('closed');
+  const h = document.createElement('button'); h.type = 'button'; h.className = 'gh'; h.innerHTML = `<span></span>${icon('chev')}`; h.firstChild.textContent = title;
+  if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag; h.firstChild.appendChild(t); }
+  h.setAttribute('aria-expanded', String(open));
+  h.onclick = () => { const o = g.classList.toggle('closed'); groupOpen[title] = !o; h.setAttribute('aria-expanded', String(!o)); };
+  const b = document.createElement('div'); b.className = 'gb'; const inner = document.createElement('div'); inner.className = 'gbi'; b.appendChild(inner);
+  build(inner); g.append(h, b); return g;
+}
+const idOf = (pfx, label) => pfx + label.normalize('NFD').replace(/[^\w]/g, '');
+function slider(label, min, max, step, get, set, fmt, log) {
+  const w = document.createElement('div'); w.className = 'prop';
+  const id = idOf('p_', label);
+  const lab = document.createElement('label'); lab.htmlFor = id; lab.textContent = label;
+  const out = document.createElement('output'); lab.appendChild(out);
+  const r = document.createElement('input'); r.type = 'range'; r.id = id;
+  const toR = v => log ? Math.round(Math.log(v / min) / Math.log(max / min) * 1000) : v, fromR = v => log ? min * Math.pow(max / min, v / 1000) : +v;
+  r.min = log ? 0 : min; r.max = log ? 1000 : max; r.step = log ? 1 : step; r.value = toR(get());
+  const show = () => out.textContent = fmt(get());
+  r.oninput = () => { set(fromR(r.value)); show(); queuePreview(); dirty(false); };
+  show(); w.append(lab, r); return w;
+}
+function selectEl(label, opts, get, set) {
+  const w = document.createElement('div'); w.className = 'prop';
+  const id = idOf('s_', label);
+  const lab = document.createElement('label'); lab.htmlFor = id; lab.textContent = label;
+  const s = document.createElement('select'); s.id = id;
+  opts.forEach(([v, n]) => { const o = document.createElement('option'); o.value = v; o.textContent = n; s.appendChild(o); });
+  s.value = get(); s.onchange = () => { set(s.value); renderProps(false); renderPresetThumb(); };
+  w.append(lab, s); return w;
+}
+function check(label, get, set) {
+  const l = document.createElement('label'); l.className = 'check'; const i = document.createElement('input'); i.type = 'checkbox'; i.checked = get(); i.id = idOf('c_', label);
+  i.onchange = () => { set(i.checked); queuePreview(); }; l.append(i, document.createTextNode(label)); return l;
+}
+function colorPick(label, get, set) {
+  const l = document.createElement('label'); l.className = 'colorrow'; const i = document.createElement('input'); i.type = 'color'; i.value = get(); i.id = idOf('k_', label);
+  i.oninput = () => { set(i.value); queuePreview(); }; l.append(i, document.createTextNode(label)); return l;
+}
+function hintEl(text) { const p = document.createElement('p'); p.className = 'hint'; p.textContent = text; return p; }
+function subH(text) { const p = document.createElement('div'); p.className = 'sub-h'; p.textContent = text; return p; }
+function renderProps(animate) {
+  const box = $('#props'), scrollTop = $('#sub').scrollTop; box.innerHTML = ''; const t = curTool(), p = curPreset();
+  const pct = v => Math.round(v * 100) + '%', px = v => Math.round(v) + ' px', deg = v => Math.round(v) + '°';
+  const showPrev = !!p.kind || t.id === 'gradient';
+  $('#prevTitle').hidden = !showPrev; $('#bigPrev').hidden = !showPrev; $('#prevTitle').textContent = t.id === 'gradient' ? 'Prévia do gradiente' : 'Prévia do traço';
+  if (p.kind) {
+    const isPaint = p.kind === 'brush' || p.kind === 'eraser';
+    box.append(group('Básico', true, g => {
+      g.append(slider('Tamanho', 1, 500, 1, () => p.size, v => { p.size = v; showSizeHud(v); }, v => v < 10 ? v.toFixed(1) + ' px' : Math.round(v) + ' px', true));
+      g.append(slider(p.kind === 'smudge' || p.kind === 'blur' ? 'Intensidade' : 'Opacidade', .01, 1, .01, () => p.opacity, v => p.opacity = v, pct));
+      if (isPaint) g.append(slider('Densidade (fluxo)', .01, 1, .01, () => p.flow, v => p.flow = v, pct));
+      if (p.tip === 'soft') g.append(slider('Dureza', 0, .95, .01, () => p.hardness, v => p.hardness = v, pct));
+      if (p.kind === 'brush') g.append(selectEl('Modo de mesclagem do pincel', BRUSH_BLENDS, () => p.blend, v => p.blend = v));
+    }));
+    if (isPaint) box.append(group('Forma da ponta', p.tip !== 'round' || p.ratio < 1, g => {
+      g.append(selectEl('Ponta', TIPS, () => p.tip, v => p.tip = v));
+      if (p.tip === 'spray') {
+        g.append(slider('Densidade de partículas', 1, 150, 1, () => p.density, v => p.density = Math.round(v), v => String(Math.round(v))));
+        g.append(slider('Tamanho da partícula', .3, 8, .1, () => p.particle, v => p.particle = v, v => v.toFixed(1) + ' px'));
+      } else {
+        g.append(slider('Ângulo', 0, 180, 1, () => p.angle, v => p.angle = v, deg));
+        g.append(slider('Achatamento', .05, 1, .01, () => p.ratio, v => p.ratio = v, pct));
+        g.append(check('Girar na direção do traço', () => p.follow, v => p.follow = v));
+      }
+    }));
+    box.append(group('Traço', true, g => {
+      g.append(slider('Espaçamento', .02, 3, .01, () => p.spacing, v => p.spacing = v, pct));
+      g.append(slider('Estabilização', 0, 20, 1, () => p.stab, v => p.stab = Math.round(v), v => String(Math.round(v))));
+      if (isPaint) {
+        g.append(slider('Entrada (afinar início)', 0, 200, 1, () => p.taperIn, v => p.taperIn = Math.round(v), px));
+        g.append(slider('Saída (afinar fim)', 0, 200, 1, () => p.taperOut, v => p.taperOut = Math.round(v), px));
+      }
+    }));
+    if (p.kind === 'brush') box.append(group('Iluminação', hasLighting(p), g => {
+      g.append(slider('Ângulo da luz', 0, 360, 1, () => p.langle, v => p.langle = Math.round(v), v => Math.round(v) + '° ' + lightDir(v)));
+      g.append(subH('Relevo'));
+      g.append(slider('Intensidade do relevo', 0, 1, .01, () => p.lbevel, v => p.lbevel = v, pct));
+      g.append(slider('Profundidade', 1, 30, 1, () => p.lbevelD, v => p.lbevelD = Math.round(v), px));
+      g.append(subH('Brilho externo'));
+      g.append(slider('Intensidade do brilho', 0, 1.5, .01, () => p.lglow, v => p.lglow = v, pct));
+      g.append(slider('Raio do brilho', 2, 60, 1, () => p.lglowR, v => p.lglowR = Math.round(v), px));
+      g.append(check('Brilho na cor do traço', () => !p.lcolor, v => { p.lcolor = v ? '' : '#ffd27a'; renderProps(false); }));
+      if (p.lcolor) g.append(colorPick('Cor do brilho', () => p.lcolor, v => p.lcolor = v));
+      g.append(subH('Sombra projetada'));
+      g.append(slider('Opacidade da sombra', 0, 1, .01, () => p.lshadow, v => p.lshadow = v, pct));
+      g.append(slider('Distância', 0, 60, 1, () => p.lshadowD, v => p.lshadowD = Math.round(v), px));
+      g.append(slider('Desfoque', 0, 40, 1, () => p.lshadowB, v => p.lshadowB = Math.round(v), px));
+      g.append(hintEl('A iluminação é aplicada quando você solta o traço. A sombra cai para o lado oposto à luz.'));
+    }, hasLighting(p) ? 'ativa' : ''));
+    box.append(group('Pressão da caneta', false, g => {
+      g.append(check('Pressão altera o tamanho', () => p.pSize, v => { p.pSize = v; renderProps(false); }));
+      if (p.pSize) g.append(slider('Tamanho mínimo', 0, 1, .01, () => p.min, v => p.min = v, pct));
+      g.append(check('Pressão altera a opacidade', () => p.pOpacity, v => p.pOpacity = v));
+    }));
+    if (isPaint) {
+      box.append(group('Dispersão', !!(p.jSize || p.jAngle || p.scatter || p.jHue || p.jOpacity), g => {
+        g.append(slider('Tamanho aleatório', 0, 1, .01, () => p.jSize, v => p.jSize = v, pct));
+        g.append(slider('Ângulo aleatório', 0, 1, .01, () => p.jAngle, v => p.jAngle = v, pct));
+        g.append(slider('Espalhar', 0, 4, .01, () => p.scatter, v => p.scatter = v, pct));
+        g.append(slider('Opacidade aleatória', 0, 1, .01, () => p.jOpacity, v => p.jOpacity = v, pct));
+        if (p.kind === 'brush') g.append(slider('Variar matiz', 0, 1, .01, () => p.jHue, v => p.jHue = v, pct));
+      }));
+      box.append(group('Textura', p.texture !== 'none', g => {
+        g.append(selectEl('Textura', TEXTURES, () => p.texture, v => p.texture = v));
+        if (p.texture !== 'none') {
+          g.append(slider('Intensidade da textura', .1, 1, .01, () => p.texStr, v => p.texStr = v, pct));
+          g.append(slider('Escala da textura', .25, 4, .05, () => p.texScale, v => p.texScale = v, v => v.toFixed(2) + '×'));
+        }
+      }));
+    }
+    if (p.kind === 'brush') box.append(group('Tinta', !!(p.mix || p.wet), g => {
+      g.append(slider('Mistura de cor', 0, 1, .01, () => p.mix, v => p.mix = v, pct));
+      g.append(check('Borda de aquarela', () => p.wet, v => p.wet = v));
+      g.append(hintEl('A mistura puxa a cor que já está na camada ativa enquanto você pinta.'));
+    }));
+    refreshBigPreview(animate);
+  } else if (t.id === 'gradient') {
+    box.append(group('Gradiente', true, g => {
+      g.append(selectEl('Forma', [['linear', 'Linear'], ['radial', 'Radial'], ['reflect', 'Espelhado'], ['conic', 'Cônico']], () => p.shape, v => p.shape = v));
+      const opts = [['ms', 'Principal → secundária'], ['sm', 'Secundária → principal'], ['mt', 'Principal → transparente']]; if (p.stops) opts.push(['preset', 'Cores do predefinido']);
+      g.append(selectEl('Cores', opts, () => p.colors, v => p.colors = v));
+      g.append(selectEl('Modo de mesclagem', BRUSH_BLENDS, () => p.blend, v => p.blend = v));
+      g.append(slider('Opacidade', .01, 1, .01, () => p.opacity, v => p.opacity = v, pct));
+      g.append(slider('Faixas (0 = suave)', 0, 12, 1, () => p.bands, v => p.bands = Math.round(v), v => Math.round(v) < 2 ? 'suave' : Math.round(v) + ' faixas'));
+      g.append(check('Inverter', () => p.reverse, v => { p.reverse = v; renderPresetThumb(); }));
+      g.append(hintEl('Com a cor transparente (C) ativa, o gradiente apaga suavemente. Faixas criam sombra em degraus, no estilo anime.'));
+    }));
+    refreshBigPreview(animate);
+  } else {
+    const g = document.createElement('div'); g.className = 'gbi';
+    if (t.id === 'fill' || t.id === 'lasso') {
+      if (t.id === 'fill') {
+        g.append(slider('Tolerância', 0, 100, 1, () => p.tol, v => p.tol = Math.round(v), v => Math.round(v) + '%'));
+        g.append(slider('Expandir área', 0, 6, 1, () => p.expand, v => p.expand = Math.round(v), v => Math.round(v) + ' px'));
+      }
+      g.append(slider('Opacidade', .01, 1, .01, () => p.opacity, v => p.opacity = v, pct));
+      g.append(selectEl('Preencher com textura', TEXTURES.filter(x => x[0] !== 'paper' && x[0] !== 'charcoal').map(x => x[0] === 'none' ? ['none', 'Cor sólida'] : x), () => p.pattern, v => p.pattern = v));
+      if (p.pattern !== 'none') g.append(slider('Escala da textura', .25, 4, .05, () => p.patScale, v => p.patScale = v, v => v.toFixed(2) + '×'));
+      g.append(hintEl(t.id === 'fill' ? (p.ref === 'all' ? 'Lê as linhas de todas as camadas visíveis e pinta só na camada ativa.' : 'Lê e pinta apenas a camada ativa.') : t.hint));
+    } else g.append(hintEl(t.hint));
+    box.append(g);
+  }
+  if ((p.kind === 'brush' || t.id === 'fill' || t.id === 'lasso') && color.mode === 'transparent') { const h = hintEl('Cor transparente ativa: esta ferramenta está apagando.'); h.style.padding = '8px 12px 0'; box.append(h); }
+  if (!animate) $('#sub').scrollTop = scrollTop;
+}
+function lightDir(a) { const n = ['da direita', 'de cima à direita', 'de cima', 'de cima à esquerda', 'da esquerda', 'de baixo à esquerda', 'de baixo', 'de baixo à direita']; return n[Math.round(((a % 360) + 360) % 360 / 45) % 8]; }
+$('#dupPreset').onclick = () => {
+  const t = curTool(), p = curPreset(); if (!p.kind && t.id !== 'gradient') return;
+  const c = JSON.parse(JSON.stringify(p)); c.name = p.name.replace(/ \(\d+\)$/, '') + ` (${t.presets.length + 1})`; c._def = JSON.stringify(c);
+  t.presets.splice(t.cur + 1, 0, c); t.cur++; renderPresets(false); renderProps(true); toast('Subferramenta duplicada: ' + c.name);
+};
+$('#resetPreset').onclick = () => { const p = curPreset(); if (!p._def) return; const d = JSON.parse(p._def); Object.assign(p, d); p._def = JSON.stringify(d); renderPresets(false); renderProps(true); toast('Configurações restauradas'); };
+        
