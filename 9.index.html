@@ -1,0 +1,205 @@
+"use strict";
+/* Inkline — Roda de cores, paleta, painel de camadas e sombreamento automático. */
+/* ---------- Cor ---------- */
+function hexToRgb(h) { const c = parseColor(h); return { r: c.r, g: c.g, b: c.b }; }
+function rgbToHex(r, g, b) { return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join(''); }
+function rgbToHsv({ r, g, b }) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0; if (d) { h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; if (h < 0) h += 360; } return { h, s: mx ? d / mx : 0, v: mx }; }
+function hsvToRgb(h, s, v) { const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return { r: f(5) * 255, g: f(3) * 255, b: f(1) * 255 }; }
+let hsv = rgbToHsv(hexToRgb(color.main));
+function editingKey() { return color.mode === 'sub' ? 'sub' : 'main'; }
+function pulse(el) { el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); }
+function setColor(hex, fromWheel) {
+  if (color.mode === 'transparent') color.mode = 'main';
+  color[editingKey()] = hex.toLowerCase();
+  if (!fromWheel) { hsv = rgbToHsv(hexToRgb(hex)); pulse(color.mode === 'sub' ? $('#swSub') : $('#swMain')); }
+  updateColorUI(); colorsChanged();
+}
+let colorTimer = 0;
+function colorsChanged() { if (tool !== 'gradient') return; clearTimeout(colorTimer); colorTimer = setTimeout(() => { renderPresets(false); refreshBigPreview(false); }, 120); }
+function setColorMode(m) { color.mode = m; if (m !== 'transparent') hsv = rgbToHsv(hexToRgb(color[m])); pulse(m === 'sub' ? $('#swSub') : m === 'main' ? $('#swMain') : $('#swTr')); updateColorUI(); renderProps(false); }
+let swapTimer = 0;
+function swapColors() {
+  [color.main, color.sub] = [color.sub, color.main]; if (color.mode !== 'transparent') hsv = rgbToHsv(hexToRgb(color[editingKey()]));
+  $('#swapBtn').classList.toggle('turn'); colorsChanged();
+  const box = $('#swatches'), sws = [$('#swMain'), $('#swSub')];
+  if (reduced) { updateColorUI(); return; }
+  clearTimeout(swapTimer);
+  sws[0].style.background = color.sub; sws[1].style.background = color.main; box.classList.add('swapped'); drawWheel();
+  swapTimer = setTimeout(() => {
+    sws.forEach(s => s.style.transition = 'none'); box.classList.remove('swapped'); updateColorUI();
+    void box.offsetWidth; sws.forEach(s => s.style.transition = '');
+  }, 320);
+}
+function updateColorUI() {
+  $('#swMain').style.background = color.main; $('#swSub').style.background = color.sub;
+  $('#swMain').classList.toggle('on', color.mode === 'main'); $('#swSub').classList.toggle('on', color.mode === 'sub'); $('#swTr').classList.toggle('on', color.mode === 'transparent');
+  const hexEl = $('#hex'); if (document.activeElement !== hexEl) hexEl.value = color.mode === 'transparent' ? '' : color[editingKey()].toUpperCase();
+  hexEl.placeholder = color.mode === 'transparent' ? 'transparente' : '';
+  $('#hsvOut').textContent = color.mode === 'transparent' ? 'apagando' : `H${Math.round(hsv.h)} S${Math.round(hsv.s * 100)} V${Math.round(hsv.v * 100)}`;
+  drawWheel();
+}
+const wheel = $('#wheel'), wx = wheel.getContext('2d');
+const WS = 336, RO = 166, RI = 136, SQ = RI * Math.SQRT2 * .96;
+const ringC = (() => { const c = mk(WS, WS), x = c.getContext('2d'); for (let a = 0; a < 360; a += .5) { x.beginPath(); x.strokeStyle = `hsl(${a},100%,50%)`; x.lineWidth = RO - RI; const r = (a - 90.5) * Math.PI / 180; x.arc(WS / 2, WS / 2, (RO + RI) / 2, r, r + .012 * Math.PI); x.stroke(); } return c; })();
+let wheelHue = null, wheelAnim = false, wheelDrag = null;
+function drawWheel() {
+  if (wheelHue === null || reduced || wheelDrag) wheelHue = hsv.h;
+  let dh = hsv.h - wheelHue; if (dh > 180) dh -= 360; if (dh < -180) dh += 360;
+  if (Math.abs(dh) > .5) { wheelHue = (wheelHue + dh * .3 + 360) % 360; if (!wheelAnim) { wheelAnim = true; requestAnimationFrame(() => { wheelAnim = false; drawWheel(); }); } } else wheelHue = hsv.h;
+  const c = WS / 2; wx.clearRect(0, 0, WS, WS); wx.drawImage(ringC, 0, 0);
+  const x0 = c - SQ / 2, y0 = c - SQ / 2;
+  wx.fillStyle = `hsl(${wheelHue},100%,50%)`; wx.fillRect(x0, y0, SQ, SQ);
+  let g = wx.createLinearGradient(x0, 0, x0 + SQ, 0); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(255,255,255,0)'); wx.fillStyle = g; wx.fillRect(x0, y0, SQ, SQ);
+  g = wx.createLinearGradient(0, y0, 0, y0 + SQ); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, '#000'); wx.fillStyle = g; wx.fillRect(x0, y0, SQ, SQ);
+  const a = (wheelHue - 90) * Math.PI / 180, rr = (RO + RI) / 2;
+  wx.lineWidth = 3; wx.strokeStyle = '#fff'; wx.beginPath(); wx.arc(c + Math.cos(a) * rr, c + Math.sin(a) * rr, 11, 0, TAU); wx.stroke();
+  wx.lineWidth = 1.5; wx.strokeStyle = '#000'; wx.beginPath(); wx.arc(c + Math.cos(a) * rr, c + Math.sin(a) * rr, 13, 0, TAU); wx.stroke();
+  const px = x0 + hsv.s * SQ, py = y0 + (1 - hsv.v) * SQ;
+  wx.lineWidth = 3; wx.strokeStyle = hsv.v > .55 && hsv.s < .5 ? '#000' : '#fff'; wx.beginPath(); wx.arc(px, py, wheelDrag === 'sq' ? 11 : 8, 0, TAU); wx.stroke();
+}
+function wheelPt(e) { const r = wheel.getBoundingClientRect(); return { x: (e.clientX - r.left) * WS / r.width, y: (e.clientY - r.top) * WS / r.height }; }
+function wheelApply(p) {
+  const c = WS / 2;
+  if (wheelDrag === 'ring') { hsv.h = (Math.atan2(p.y - c, p.x - c) * 180 / Math.PI + 90 + 360) % 360; }
+  else { hsv.s = clamp((p.x - (c - SQ / 2)) / SQ, 0, 1); hsv.v = clamp(1 - (p.y - (c - SQ / 2)) / SQ, 0, 1); }
+  const rgb = hsvToRgb(hsv.h, hsv.s, hsv.v); setColor(rgbToHex(rgb.r, rgb.g, rgb.b), true);
+}
+wheel.addEventListener('pointerdown', e => { wheel.setPointerCapture(e.pointerId); const p = wheelPt(e), c = WS / 2, d = Math.hypot(p.x - c, p.y - c); wheelDrag = d > RI - 4 ? 'ring' : 'sq'; wheelApply(p); });
+wheel.addEventListener('pointermove', e => { if (wheelDrag) wheelApply(wheelPt(e)); });
+wheel.addEventListener('pointerup', () => { wheelDrag = null; drawWheel(); });
+$('#swMain').onclick = () => setColorMode('main'); $('#swSub').onclick = () => setColorMode('sub'); $('#swTr').onclick = () => setColorMode(color.mode === 'transparent' ? 'main' : 'transparent');
+$('#swapBtn').innerHTML = icon('swap'); $('#swapBtn').onclick = swapColors;
+$('#hex').addEventListener('change', e => { let v = e.target.value.trim(); if (!v.startsWith('#')) v = '#' + v; if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) { if (v.length === 4) v = '#' + v.slice(1).split('').map(c => c + c).join(''); setColor(v); } else { toast('Use o formato #RRGGBB, por exemplo #2A6FDB.'); updateColorUI(); } });
+const PALETTE = ['#24212b','#4a4652','#8a8592','#c9c4cc','#ffffff','#f6e7d8','#f2c9a7','#d99873','#a8613f','#6b3a26','#e0645a','#b8344a',
+                 '#f2a541','#f6d06b','#9ccf6a','#4f9b5c','#2f6b5a','#62c1c7','#3c8dd9','#2d4ea3','#7a5cc4','#c46bb0','#f0a3b8','#1d2a44'];
+function buildPalette() { const p = $('#palette'); PALETTE.forEach(c => { const b = document.createElement('button'); b.type = 'button'; b.style.background = c; b.title = c.toUpperCase(); b.setAttribute('aria-label', 'Cor ' + c); b.onclick = () => setColor(c); p.appendChild(b); }); }
+function pushColorHistory(c) {
+  if (colorHistory[0] === c) return;
+  colorHistory = [c, ...colorHistory.filter(x => x !== c)].slice(0, 12); const h = $('#history'); h.innerHTML = '';
+  colorHistory.forEach((c, i) => { const b = document.createElement('button'); b.type = 'button'; b.style.background = c; b.title = c.toUpperCase(); b.setAttribute('aria-label', 'Cor recente ' + c); if (i) b.style.animation = 'none'; b.onclick = () => setColor(c); h.appendChild(b); });
+}
+
+/* ---------- Camadas ---------- */
+const blendSel = $('#blend'); BLENDS.forEach(([v, n]) => { const o = document.createElement('option'); o.value = v; o.textContent = n; blendSel.appendChild(o); });
+const thumbs = new Map();
+let knownLayerIds = null;
+function renderLayers() {
+  const box = $('#layers');
+  const oldPos = new Map(); box.querySelectorAll('.layer').forEach(r => oldPos.set(+r.dataset.id, r.getBoundingClientRect().top));
+  box.innerHTML = ''; thumbs.clear();
+  const L = doc.layers, rows = [];
+  for (let i = L.length - 1; i >= 0; i--) {
+    const l = L[i], row = document.createElement('div'); row.dataset.id = l.id;
+    row.className = 'layer' + (l.id === doc.activeId ? ' active' : '') + (l.clip && i > 0 ? ' clip' : '');
+    if (knownLayerIds && !knownLayerIds.has(l.id)) row.classList.add('enter');
+    const vis = document.createElement('button'); vis.type = 'button'; vis.className = 'vis' + (l.visible ? '' : ' off'); vis.innerHTML = icon('eye'); vis.title = l.visible ? 'Ocultar' : 'Mostrar'; vis.setAttribute('aria-label', (l.visible ? 'Ocultar ' : 'Mostrar ') + l.name);
+    vis.onclick = ev => { ev.stopPropagation(); structChange(() => { l.visible = !l.visible; }); };
+    const th = mk(88, 66); thumbs.set(l.id, th); drawThumb(l);
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = l.name;
+    const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = l.anim ? `Animação · ${l.frames.length} quadro${l.frames.length > 1 ? 's' : ''} · ${Math.round(l.opacity * 100)}%` : `${Math.round(l.opacity * 100)}% ${BLENDS.find(b => b[0] === l.blend)[1]}`;
+    meta.append(nm, sub);
+    const flags = document.createElement('span'); flags.className = 'flags';
+    if (l.lockAlpha) flags.innerHTML += icon('lock');
+    if (l.anim) flags.innerHTML += icon('film');
+    row.append(vis, th, meta, flags);
+    row.onclick = () => { if (doc.activeId !== l.id) { doc.activeId = l.id; lastEnd = null; renderLayers(); } };
+    nm.ondblclick = ev => { ev.stopPropagation(); renameLayer(l, nm); };
+    box.appendChild(row); rows.push(row);
+  }
+  knownLayerIds = new Set(L.map(l => l.id));
+  if (!reduced && rows[0] && rows[0].animate) rows.forEach(r => {
+    const o = oldPos.get(+r.dataset.id); if (o === undefined) return;
+    const dy = o - r.getBoundingClientRect().top; if (Math.abs(dy) < 1) return;
+    r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  });
+  const a = activeLayer(); blendSel.value = a.blend; $('#lop').value = Math.round(a.opacity * 100); $('#lopOut').textContent = Math.round(a.opacity * 100) + '%';
+  $('#clipBtn').classList.toggle('on', a.clip); $('#lockBtn').classList.toggle('on', a.lockAlpha);
+}
+function renameLayer(l, el) {
+  const inp = document.createElement('input'); inp.className = 'rename'; inp.value = l.name; inp.id = 'rename'; el.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = ok => { if (done) return; done = true; const v = inp.value.trim(); if (ok && v && v !== l.name) structChange(() => { l.name = v.slice(0, 60); }); else renderLayers(); };
+  inp.onkeydown = e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); e.stopPropagation(); };
+  inp.onblur = () => finish(true); inp.onclick = e => e.stopPropagation();
+}
+function drawThumb(l) {
+  const th = thumbs.get(l.id); if (!th) return; const x = th.getContext('2d');
+  x.clearRect(0, 0, th.width, th.height); const s = Math.min(th.width / doc.w, th.height / doc.h);
+  x.imageSmoothingQuality = 'high'; x.drawImage(l.canvas, (th.width - doc.w * s) / 2, (th.height - doc.h * s) / 2, doc.w * s, doc.h * s);
+}
+let thumbTimer = 0; const thumbQ = new Set();
+function layerChanged(l) { if (l.anim) refreshFrameThumb(); thumbQ.add(l); clearTimeout(thumbTimer); thumbTimer = setTimeout(() => { thumbQ.forEach(drawThumb); thumbQ.clear(); refreshFrameThumb(); }, 150); scheduleSave(); }
+let opBefore = null;
+$('#lop').addEventListener('pointerdown', () => { opBefore = snapStruct(); });
+$('#lop').addEventListener('input', e => { if (!opBefore) opBefore = snapStruct(); const a = activeLayer(); a.opacity = e.target.value / 100; $('#lopOut').textContent = e.target.value + '%'; dirty(); });
+$('#lop').addEventListener('change', () => { if (!opBefore) return; const before = opBefore; opBefore = null; pushHistory({ kind: 'struct', before, after: snapStruct(), bytes: 64 }); renderLayers(); scheduleSave(); });
+blendSel.addEventListener('change', () => { const a = activeLayer(); structChange(() => { a.blend = blendSel.value; }); });
+function addLayer(name, props) {
+  return structChange(() => { const l = newLayerObj(name || `Camada ${doc.nextId}`); Object.assign(l, props || {}); const i = doc.layers.indexOf(activeLayer()); doc.layers.splice(i + 1, 0, l); doc.activeId = l.id; return l; });
+}
+
+/* ---------- Sombra e luz (camadas) ---------- */
+/* Gera a área de uma forma que fica do lado oposto à luz (sg = 1) ou voltada para ela (sg = -1). */
+function rimFromLayer(src, angle, depth, sg, blur, fill, outCtx) {
+  const W = doc.w, H = doc.h, a = angle * Math.PI / 180, lx = Math.cos(a), ly = -Math.sin(a), t = buf.tmpX;
+  resetCtx(t); t.clearRect(0, 0, W, H); t.drawImage(src, 0, 0);
+  t.globalCompositeOperation = 'destination-out'; t.drawImage(src, sg * lx * depth, sg * ly * depth); resetCtx(t);
+  resetCtx(outCtx); if ('filter' in outCtx) outCtx.filter = `blur(${blur}px)`; outCtx.drawImage(buf.tmp, 0, 0); outCtx.filter = 'none';
+  outCtx.globalCompositeOperation = 'source-in'; outCtx.fillStyle = fill; outCtx.fillRect(0, 0, W, H); resetCtx(outCtx);
+}
+function layerIsEmpty(l) { const s = 64, c = mk(s, s), x = c.getContext('2d'); x.drawImage(l.canvas, 0, 0, s, s); const d = x.getImageData(0, 0, s, s).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 4) return false; return true; }
+function autoShade(angle, depth, shadowCol, lightCol, withLight) {
+  const base = activeLayer();
+  if (layerIsEmpty(base)) { toast('A camada ativa está vazia. Escolha a camada com o desenho que vai receber sombra.'); return; }
+  structChange(() => {
+    let i = doc.layers.indexOf(base);
+    const sh = newLayerObj('Sombra automática'); Object.assign(sh, { blend: 'multiply', clip: true, opacity: .75 });
+    rimFromLayer(base.canvas, angle, depth, 1, depth * .45, shadowCol, sh.ctx);
+    doc.layers.splice(i + 1, 0, sh); doc.activeId = sh.id;
+    if (withLight) {
+      const li = newLayerObj('Luz automática'); Object.assign(li, { blend: 'screen', clip: true, opacity: .7 });
+      rimFromLayer(base.canvas, angle, depth * .55, -1, depth * .3, lightCol, li.ctx);
+      doc.layers.splice(i + 2, 0, li);
+    }
+  });
+  if (base.clip) toast('Sombreamento criado sobre o mesmo grupo de recorte'); else toast('Sombra e luz criadas como camadas recortadas — ajuste a opacidade se quiser');
+}
+function dropShadow() {
+  const base = activeLayer(); if (layerIsEmpty(base)) { toast('A camada ativa está vazia.'); return; }
+  structChange(() => {
+    const sh = newLayerObj(base.name + ' — sombra'); sh.opacity = .45; const a = 135 * Math.PI / 180, d = Math.max(6, doc.w * .008);
+    const x = sh.ctx; if ('filter' in x) x.filter = `blur(${d * .8}px)`; x.drawImage(base.canvas, -Math.cos(a) * d, Math.sin(a) * d); x.filter = 'none';
+    x.globalCompositeOperation = 'source-in'; x.fillStyle = '#000'; x.fillRect(0, 0, doc.w, doc.h); resetCtx(x);
+    doc.layers.splice(doc.layers.indexOf(base), 0, sh);
+  });
+  toast('Sombra projetada criada abaixo da camada');
+}
+function glowLayer() {
+  const base = activeLayer(); if (layerIsEmpty(base)) { toast('A camada ativa está vazia.'); return; }
+  const col = color.mode === 'transparent' ? '#ffd27a' : strokeColor();
+  structChange(() => {
+    const g = newLayerObj(base.name + ' — brilho'); g.blend = 'screen'; const x = g.ctx, r = Math.max(8, doc.w * .01);
+    for (const [k, al] of [[1, 1], [2.4, .8]]) { if ('filter' in x) x.filter = `blur(${r * k}px)`; x.globalAlpha = al; x.drawImage(base.canvas, 0, 0); }
+    resetCtx(x); x.globalCompositeOperation = 'source-in'; x.fillStyle = col; x.fillRect(0, 0, doc.w, doc.h); resetCtx(x);
+    doc.layers.splice(doc.layers.indexOf(base), 0, g);
+  });
+  toast('Brilho criado abaixo da camada, na cor atual');
+}
+function openAutoShade() {
+  modal((d, close) => {
+    d.innerHTML = `<h2>Sombreamento automático</h2>
+      <p class="hint">Cria uma camada de sombra (multiplicar) e outra de luz (tela), recortadas na camada ativa, a partir da forma do desenho.</p>
+      <label class="blk" for="asA">Ângulo da luz <output id="asAo"></output><input type="range" id="asA" min="0" max="360" value="135"></label>
+      <label class="blk" for="asD">Profundidade <output id="asDo"></output><input type="range" id="asD" min="2" max="80" value="18"></label>
+      <div class="row"><label for="asS">Cor da sombra<input type="color" id="asS" value="#5b4a86"></label><label for="asL">Cor da luz<input type="color" id="asL" value="#fff1c4"></label></div>
+      <label class="check"><input type="checkbox" id="asW" checked> Incluir luz</label>
+      <div class="actions"><button type="button" class="btn" id="asC">Cancelar</button><button type="button" class="btn primary" id="asOk">Aplicar</button></div>`;
+    const A = d.querySelector('#asA'), D = d.querySelector('#asD'), upd = () => { d.querySelector('#asAo').textContent = ` ${A.value}° ${lightDir(+A.value)}`; d.querySelector('#asDo').textContent = ` ${D.value} px`; };
+    A.oninput = D.oninput = upd; upd();
+    d.querySelectorAll('input[type=range]').forEach(r => r.style.accentColor = 'var(--accent)');
+    d.querySelector('#asC').onclick = close;
+    d.querySelector('#asOk').onclick = () => { close(); autoShade(+A.value, +D.value, d.querySelector('#asS').value, d.querySelector('#asL').value, d.querySelector('#asW').checked); };
+  });
+}
+  
