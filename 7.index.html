@@ -1,0 +1,294 @@
+"use strict";
+/* Inkline — Desfazer/refazer, balde, laço, conta-gotas, mover, mouse/caneta/toque e teclado. */
+/* ---------- Histórico ---------- */
+function beginEdit(l) { const b = buf.beforeX; resetCtx(b); b.clearRect(0, 0, doc.w, doc.h); b.drawImage(l.canvas, 0, 0); edit = { layer: l }; }
+function endEdit(bb) {
+  if (!edit) return; const l = edit.layer; edit = null;
+  const full = !bb;
+  const x0 = full ? 0 : Math.floor(clamp(bb[0], 0, doc.w)), y0 = full ? 0 : Math.floor(clamp(bb[1], 0, doc.h));
+  const x1 = full ? doc.w : Math.ceil(clamp(bb[2], 0, doc.w)), y1 = full ? doc.h : Math.ceil(clamp(bb[3], 0, doc.h));
+  if (x1 - x0 < 1 || y1 - y0 < 1) return;
+  const before = buf.beforeX.getImageData(x0, y0, x1 - x0, y1 - y0), after = l.ctx.getImageData(x0, y0, x1 - x0, y1 - y0);
+  pushHistory({ kind: 'px', layer: l, ctx: l.ctx, x: x0, y: y0, before, after, bytes: before.data.length * 2 });
+  layerChanged(l);
+}
+function pxEntryFull(l, beforeCanvas) {
+  const before = beforeCanvas.getContext('2d').getImageData(0, 0, doc.w, doc.h), after = l.ctx.getImageData(0, 0, doc.w, doc.h);
+  return { kind: 'px', layer: l, ctx: l.ctx, x: 0, y: 0, before, after, bytes: before.data.length * 2 };
+}
+function snapStruct() { return { active: doc.activeId, list: doc.layers.map(l => ({ l, p: { name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, clip: l.clip, lockAlpha: l.lockAlpha } })) }; }
+function restoreStruct(s) { doc.layers = s.list.map(e => Object.assign(e.l, e.p)); doc.activeId = s.active; }
+function structChange(fn, extra) {
+  const before = snapStruct(); const r = fn(); const after = snapStruct();
+  const e = { kind: 'struct', before, after, bytes: 64 };
+  pushHistory(extra ? { kind: 'multi', items: [...extra(), e], bytes: 0 } : e);
+  renderLayers(); renderTimeline(); dirty(); scheduleSave(); return r;
+}
+function entryBytes(e) { return e.kind === 'multi' ? e.items.reduce((s, i) => s + entryBytes(i), 0) : e.bytes; }
+function pushHistory(e) {
+  hist.undo.push(e); hist.redo.length = 0; hist.bytes = hist.undo.reduce((s, x) => s + entryBytes(x), 0);
+  while (hist.undo.length > 1 && (hist.undo.length > 60 || hist.bytes > 350e6)) { hist.bytes -= entryBytes(hist.undo.shift()); }
+  updateUndoBtns();
+}
+function applyEntry(e, dir) {
+  if (e.kind === 'frames') { const st = dir === 'undo' ? e.before : e.after; e.layer.frames = st.frames.slice(); setFrameDirect(e.layer, st.cur); }
+  else if (e.kind === 'px') (e.ctx || e.layer.ctx).putImageData(dir === 'undo' ? e.before : e.after, e.x, e.y);
+  else if (e.kind === 'struct') restoreStruct(dir === 'undo' ? e.before : e.after);
+  else if (e.kind === 'multi') (dir === 'undo' ? [...e.items].reverse() : e.items).forEach(i => applyEntry(i, dir));
+}
+function spinBtn(id) { const b = $(id); b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin'); }
+function undo() { if (stroke || toolState) return; const e = hist.undo.pop(); if (!e) return; applyEntry(e, 'undo'); hist.redo.push(e); afterHistory(); spinBtn('#undoBtn'); }
+function redo() { if (stroke || toolState) return; const e = hist.redo.pop(); if (!e) return; applyEntry(e, 'redo'); hist.undo.push(e); afterHistory(); spinBtn('#redoBtn'); }
+function afterHistory() { lastEnd = null; renderLayers(); renderTimeline(); dirty(); updateUndoBtns(); scheduleSave(); }
+function updateUndoBtns() { $('#undoBtn').disabled = !hist.undo.length; $('#redoBtn').disabled = !hist.redo.length; }
+function resetHistory() { hist.undo = []; hist.redo = []; hist.bytes = 0; lastEnd = null; updateUndoBtns(); }
+
+/* ---------- Balde ---------- */
+function paintCtxOp(l) { return color.mode === 'transparent' ? 'destination-out' : (l.lockAlpha ? 'source-atop' : 'source-over'); }
+function applyPattern(ctx, w, h, pr, ox, oy) {
+  if (!pr.pattern || pr.pattern === 'none') return;
+  const pat = texPattern(ctx, pr.pattern, 1); if (!pat) return;
+  const sc = pr.patScale || 1; pat.setTransform(new DOMMatrix([sc, 0, 0, sc, -ox, -oy]));
+  ctx.globalCompositeOperation = 'destination-in'; ctx.fillStyle = pat; ctx.fillRect(0, 0, w, h); ctx.globalCompositeOperation = 'source-over';
+}
+function bucketFill(pt) {
+  const l = activeLayer(), W = doc.w, H = doc.h, pr = curPreset();
+  const x0 = Math.floor(pt.x), y0 = Math.floor(pt.y);
+  if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H) return false;
+  if (!l.visible) { toast('A camada ativa está oculta.'); return false; }
+  let src;
+  if (pr.ref === 'all') { compose(true); needCompose = true; src = buf.compX.getImageData(0, 0, W, H).data; }
+  else src = l.ctx.getImageData(0, 0, W, H).data;
+  const i0 = (y0 * W + x0) * 4, tr = src[i0], tg = src[i0 + 1], tb = src[i0 + 2], ta = src[i0 + 3];
+  const tol = pr.tol * 2.55;
+  const match = (p) => {
+    const i = p * 4, a = src[i + 3];
+    if (Math.abs(a - ta) > tol) return false;
+    if (ta < 16 && a < 16) return true;
+    return Math.abs(src[i] - tr) <= tol && Math.abs(src[i + 1] - tg) <= tol && Math.abs(src[i + 2] - tb) <= tol;
+  };
+  let mask = new Uint8Array(W * H); const st = [x0, y0];
+  let bx0 = x0, by0 = y0, bx1 = x0, by1 = y0;
+  while (st.length) {
+    const y = st.pop(), x = st.pop(), row = y * W;
+    if (mask[row + x] || !match(row + x)) continue;
+    let lx = x, rx = x;
+    while (lx > 0 && !mask[row + lx - 1] && match(row + lx - 1)) lx--;
+    while (rx < W - 1 && !mask[row + rx + 1] && match(row + rx + 1)) rx++;
+    for (let i = lx; i <= rx; i++) mask[row + i] = 1;
+    if (lx < bx0) bx0 = lx; if (rx > bx1) bx1 = rx; if (y < by0) by0 = y; if (y > by1) by1 = y;
+    for (const ny of [y - 1, y + 1]) {
+      if (ny < 0 || ny >= H) continue; const nrow = ny * W; let inRun = false;
+      for (let i = lx; i <= rx; i++) {
+        const ok = !mask[nrow + i] && match(nrow + i);
+        if (ok && !inRun) { st.push(i, ny); inRun = true; } else if (!ok) inRun = false;
+      }
+    }
+  }
+  for (let k = 0; k < pr.expand; k++) {
+    const m2 = mask.slice(); bx0 = Math.max(0, bx0 - 1); by0 = Math.max(0, by0 - 1); bx1 = Math.min(W - 1, bx1 + 1); by1 = Math.min(H - 1, by1 + 1);
+    for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+      const p = y * W + x; if (mask[p]) continue;
+      if ((x > 0 && mask[p - 1]) || (x < W - 1 && mask[p + 1]) || (y > 0 && mask[p - W]) || (y < H - 1 && mask[p + W])) m2[p] = 1;
+    }
+    mask = m2;
+  }
+  const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1, img = new ImageData(bw, bh), rgb = hexToRgb(strokeColor());
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+    if (!mask[(y + by0) * W + x + bx0]) continue; const i = (y * bw + x) * 4;
+    img.data[i] = rgb.r; img.data[i + 1] = rgb.g; img.data[i + 2] = rgb.b; img.data[i + 3] = 255;
+  }
+  const t = mk(bw, bh), tx = t.getContext('2d'); tx.putImageData(img, 0, 0);
+  applyPattern(tx, bw, bh, pr, bx0, by0);
+  beginEdit(l);
+  const c = l.ctx; c.globalAlpha = pr.opacity; c.globalCompositeOperation = paintCtxOp(l);
+  c.drawImage(t, bx0, by0); resetCtx(c);
+  if (color.mode !== 'transparent') pushColorHistory(strokeColor());
+  endEdit([bx0, by0, bx1 + 1, by1 + 1]); dirty(); return true;
+}
+
+/* ---------- Laço, conta-gotas, mover ---------- */
+function lassoFill(pts) {
+  const l = activeLayer(); if (pts.length < 3 || !l.visible) return;
+  const pr = curPreset(), t = buf.tmpX; resetCtx(t); t.clearRect(0, 0, doc.w, doc.h);
+  t.fillStyle = strokeColor(); t.beginPath(); pts.forEach((p, i) => i ? t.lineTo(p.x, p.y) : t.moveTo(p.x, p.y)); t.closePath(); t.fill();
+  applyPattern(t, doc.w, doc.h, pr, 0, 0);
+  beginEdit(l); const c = l.ctx;
+  c.globalAlpha = pr.opacity; c.globalCompositeOperation = paintCtxOp(l); c.drawImage(buf.tmp, 0, 0); resetCtx(c);
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  if (color.mode !== 'transparent') pushColorHistory(strokeColor());
+  endEdit([Math.min(...xs) - 2, Math.min(...ys) - 2, Math.max(...xs) + 2, Math.max(...ys) + 2]); dirty();
+}
+function pickColor(pt, ref, sp) {
+  const x = Math.floor(pt.x), y = Math.floor(pt.y); if (x < 0 || y < 0 || x >= doc.w || y >= doc.h) return;
+  let d;
+  if (ref === 'layer') d = activeLayer().ctx.getImageData(x, y, 1, 1).data;
+  else { compose(true); needCompose = true; d = buf.compX.getImageData(x, y, 1, 1).data; }
+  if (d[3] < 8) return;
+  const a = d[3] / 255, mixW = v => Math.round(v * a + 255 * (1 - a));
+  const hex = rgbToHex(mixW(d[0]), mixW(d[1]), mixW(d[2]));
+  if (sp) { if (!loupe) loupe = { prev: color.mode === 'transparent' ? color.main : color[editingKey()], t0: performance.now() }; Object.assign(loupe, { x: sp.x, y: sp.y, cur: hex }); }
+  setColor(hex);
+}
+function shiftLayer(l, dx, dy) {
+  const c = l.ctx; resetCtx(c); c.clearRect(0, 0, doc.w, doc.h); c.drawImage(buf.before, Math.round(dx), Math.round(dy)); dirty();
+}
+
+/* ---------- Ponteiro na tela ---------- */
+const touches = new Map();
+let gesture = null, panState = null, rotState = null, toolState = null;
+let spaceDown = false, rKey = false, altDown = false;
+function effectiveTool() { if (spaceDown) return 'hand'; if (altDown && PAINTY.includes(tool)) return 'picker'; return tool; }
+function localPt(e) { const r = viewCanvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+function updateCursor() {
+  const t = effectiveTool();
+  viewCanvas.style.cursor = panState ? 'grabbing' : t === 'hand' ? 'grab' : rKey ? 'alias' : t === 'zoom' ? 'zoom-in' : t === 'move' ? 'move' : BRUSHY.includes(t) ? 'none' : 'crosshair';
+}
+function cancelToolState() {
+  if (!toolState) return;
+  if (toolState.move || toolState.grad) { const l = toolState.layer; if (l) { resetCtx(l.ctx); l.ctx.clearRect(0, 0, doc.w, doc.h); l.ctx.drawImage(buf.before, 0, 0); } edit = null; }
+  livePreview = null; overlay.lasso = null; overlay.grad = null; toolState = null; dirty();
+}
+
+viewCanvas.addEventListener('pointerdown', e => {
+  closeMenus(); closeDrawers(); finishViewAnim(); if (animPlaying) togglePlay(false);
+  viewCanvas.setPointerCapture(e.pointerId);
+  const sp = localPt(e); pointerScreen = sp;
+  if (e.pointerType === 'touch') {
+    touches.set(e.pointerId, sp);
+    if (touches.size === 2) {
+      cancelStroke(); cancelToolState(); loupe = null;
+      const [a, b] = [...touches.values()]; const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      gesture = { dist: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x), mid, zoom: view.zoom, rot: view.rot, d: toDoc(mid.x, mid.y) };
+      return;
+    }
+    if (touches.size > 2) return;
+  }
+  const t = effectiveTool();
+  if (e.button === 1 || t === 'hand') { panState = { x: sp.x, y: sp.y, px: view.panX, py: view.panY }; updateCursor(); return; }
+  if (e.button === 2) return;
+  if (rKey) { rotState = { ang: Math.atan2(sp.y - view.h / 2, sp.x - view.w / 2), rot: view.rot }; return; }
+  const dp = toDoc(sp.x, sp.y), pr = curPreset();
+  if (BRUSHY.includes(t)) startStroke(dp, e);
+  else switch (t) {
+    case 'fill': if (bucketFill(dp)) anims.push({ type: 'ripple', x: sp.x, y: sp.y, col: color.mode === 'transparent' ? '#ffffff' : strokeColor(), t0: performance.now(), dur: 520 }); break;
+    case 'picker': pickColor(dp, tool === 'picker' ? pr.ref : 'all', sp); toolState = { picker: true }; break;
+    case 'lasso': overlay.lasso = [dp]; toolState = { lasso: true }; break;
+    case 'gradient': {
+      const l = activeLayer(); if (!l.visible) { toast('A camada ativa está oculta.'); break; }
+      beginEdit(l); const erase = color.mode === 'transparent';
+      livePreview = { layer: l, opacity: pr.opacity, erase, blend: erase ? 'source-over' : pr.blend };
+      resetCtx(buf.strokeX); buf.strokeX.clearRect(0, 0, doc.w, doc.h);
+      overlay.grad = { a: dp, b: dp }; toolState = { grad: true, layer: l, erase }; break;
+    }
+    case 'move': { const l = activeLayer(); beginEdit(l); toolState = { move: true, start: dp, layer: l, dx: 0, dy: 0 }; break; }
+    case 'zoom': animView(() => zoomAt(view.zoom * (e.altKey ? 1 / 1.6 : 1.6), sp.x, sp.y), 220); break;
+  }
+  dirty(false);
+});
+viewCanvas.addEventListener('pointermove', e => {
+  const sp = localPt(e); pointerScreen = sp;
+  if (e.pointerType === 'touch' && touches.has(e.pointerId)) touches.set(e.pointerId, sp);
+  if (gesture) {
+    if (touches.size < 2) return;
+    const [a, b] = [...touches.values()]; const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const dist = Math.hypot(b.x - a.x, b.y - a.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
+    view.zoom = clamp(gesture.zoom * dist / Math.max(1, gesture.dist), .03, 32);
+    let dr = (ang - gesture.ang) * 180 / Math.PI; if (dr > 180) dr -= 360; if (dr < -180) dr += 360;
+    view.rot = Math.abs(dr) < 4 ? gesture.rot : gesture.rot + dr;
+    const s = toScreen(gesture.d.x, gesture.d.y); view.panX += mid.x - s.x; view.panY += mid.y - s.y;
+    updateViewStatus(); dirty(false); return;
+  }
+  if (panState) { view.panX = panState.px + sp.x - panState.x; view.panY = panState.py + sp.y - panState.y; dirty(false); return; }
+  if (rotState) { const ang = Math.atan2(sp.y - view.h / 2, sp.x - view.w / 2); view.rot = rotState.rot; rotateBy((ang - rotState.ang) * 180 / Math.PI); return; }
+  const dp = toDoc(sp.x, sp.y);
+  $('#posOut').textContent = (dp.x >= 0 && dp.y >= 0 && dp.x < doc.w && dp.y < doc.h) ? `${Math.floor(dp.x)}, ${Math.floor(dp.y)}` : '';
+  if (stroke) {
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of (evs.length ? evs : [e])) { const q = localPt(ev), d = toDoc(q.x, q.y); moveStroke(stroke, d, pressureOf(ev)); }
+    dirty(); return;
+  }
+  if (toolState) {
+    if (toolState.lasso) { const last = overlay.lasso[overlay.lasso.length - 1]; if (Math.hypot(dp.x - last.x, dp.y - last.y) * view.zoom > 2) overlay.lasso.push(dp); }
+    else if (toolState.grad) {
+      let b = dp; if (e.shiftKey) { const a = overlay.grad.a, ang = Math.round(Math.atan2(dp.y - a.y, dp.x - a.x) / (Math.PI / 4)) * Math.PI / 4, len = Math.hypot(dp.x - a.x, dp.y - a.y); b = { x: a.x + Math.cos(ang) * len, y: a.y + Math.sin(ang) * len }; }
+      overlay.grad.b = b; drawGradient(buf.strokeX, overlay.grad.a, b, curPreset(), toolState.erase, doc.w, doc.h); dirty();
+    }
+    else if (toolState.move) { toolState.dx = dp.x - toolState.start.x; toolState.dy = dp.y - toolState.start.y; shiftLayer(toolState.layer, toolState.dx, toolState.dy); }
+    else if (toolState.picker && e.buttons) pickColor(dp, tool === 'picker' ? curPreset().ref : 'all', sp);
+  }
+  dirty(false);
+});
+function endPointer(e) {
+  if (e.pointerType === 'touch') { touches.delete(e.pointerId); if (gesture) { if (touches.size === 0) gesture = null; return; } }
+  if (panState) { panState = null; updateCursor(); return; }
+  if (rotState) { rotState = null; return; }
+  if (stroke) { if (e.type === 'pointercancel') cancelStroke(); else endStroke(); }
+  if (toolState) {
+    const ts = toolState;
+    if (e.type === 'pointercancel') cancelToolState();
+    else if (ts.lasso) { const pts = overlay.lasso; overlay.lasso = null; lassoFill(pts); }
+    else if (ts.grad) {
+      const g = overlay.grad; overlay.grad = null;
+      if (Math.hypot(g.b.x - g.a.x, g.b.y - g.a.y) < 1) { livePreview = null; edit = null; }
+      else { applyLive(ts.layer.ctx, ts.layer, livePreview, buf.stroke); livePreview = null; endEdit(null); anims.push({ type: 'flash', col: '#ffffff', t0: performance.now(), dur: 260 }); }
+      dirty();
+    }
+    else if (ts.move) { if (Math.round(ts.dx) || Math.round(ts.dy)) endEdit(null); else edit = null; }
+    toolState = null;
+  }
+  loupe = null;
+  if (e.pointerType !== 'mouse') pointerScreen = null;
+  dirty(false);
+}
+viewCanvas.addEventListener('pointerup', endPointer);
+viewCanvas.addEventListener('pointercancel', endPointer);
+viewCanvas.addEventListener('pointerleave', e => { if (!e.buttons) { pointerScreen = null; dirty(false); } });
+viewCanvas.addEventListener('contextmenu', e => e.preventDefault());
+viewCanvas.addEventListener('wheel', e => {
+  e.preventDefault(); finishViewAnim(); const sp = localPt(e);
+  const mouseWheel = e.deltaMode !== 0 || (Math.abs(e.deltaX) < 1 && Math.abs(e.deltaY) >= 40 && Number.isInteger(e.deltaY));
+  if (e.ctrlKey || (mouseWheel && !e.shiftKey)) {
+    zoomAt(view.zoom * Math.pow(1.0018, -e.deltaY * (e.deltaMode ? 30 : 1) * (e.ctrlKey ? 4 : 1)), sp.x, sp.y);
+  } else { view.panX -= e.shiftKey ? e.deltaY : e.deltaX; view.panY -= e.shiftKey ? 0 : e.deltaY; dirty(false); }
+}, { passive: false });
+
+/* ---------- Teclado ---------- */
+function typing(e) { const t = e.target; return t && (t.tagName === 'INPUT' && !['range', 'checkbox', 'color'].includes(t.type) || t.tagName === 'SELECT' || t.isContentEditable); }
+window.addEventListener('keydown', e => {
+  if (typing(e) || document.querySelector('.modal')) return;
+  if (galleryOpen) { if (e.key === 'Escape') closeGallery(); return; }
+  const k = e.key, mod = e.ctrlKey || e.metaKey;
+  if (k === ' ') { if (!spaceDown) { spaceDown = true; updateCursor(); dirty(false); } e.preventDefault(); return; }
+  if (k === 'Alt') { altDown = true; updateCursor(); e.preventDefault(); return; }
+  if (mod) {
+    const lk = k.toLowerCase();
+    const map = { z: e.shiftKey ? 'redo' : 'undo', y: 'redo', s: 'saveProject', o: 'open', n: e.shiftKey ? 'newLayer' : 'new', j: 'dupLayer', e: e.shiftKey ? 'exportPng' : 'mergeDown', '0': 'fit', '1': 'actual', '=': 'zoomIn', '+': 'zoomIn', '-': 'zoomOut', g: e.altKey ? 'toggleClip' : null };
+    if (map[lk]) { e.preventDefault(); run(map[lk]); }
+    return;
+  }
+  if (k === ',' || k === '.') { const l = animLayer(); if (l) { if (animPlaying) togglePlay(false); goFrame(l.cur + (k === '.' ? 1 : -1)); } return; }
+  if (k === 'Enter') { if (animLayer() && (e.target === document.body || e.target === viewCanvas)) { e.preventDefault(); togglePlay(); } return; }
+  if (k === 'r' || k === 'R') { rKey = true; updateCursor(); return; }
+  if (k === '[' || k === ']') { const pr = curPreset(); if (pr.size) { pr.size = clamp(k === ']' ? pr.size * 1.15 + .5 : pr.size / 1.15 - .3, 1, 500); renderProps(false); showSizeHud(pr.size); } return; }
+  if (k === 'x' || k === 'X') { swapColors(); return; }
+  if (k === 'c' || k === 'C') { setColorMode(color.mode === 'transparent' ? 'main' : 'transparent'); return; }
+  if (k === 'f' || k === 'F') { run('flipView'); return; }
+  if (k === '-') { run('rotL'); return; }
+  if (k === '=' || k === '^') { run('rotR'); return; }
+  if (k === '/') { run('toggleLock'); return; }
+  if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); run(e.altKey ? 'fillLayer' : 'clearLayer'); return; }
+  if (tool === 'move' && k.startsWith('Arrow')) {
+    e.preventDefault(); const l = activeLayer(), s = e.shiftKey ? 10 : 1; beginEdit(l);
+    shiftLayer(l, k === 'ArrowLeft' ? -s : k === 'ArrowRight' ? s : 0, k === 'ArrowUp' ? -s : k === 'ArrowDown' ? s : 0); endEdit(null); return;
+  }
+  const t = TOOLS.find(t => t.key && t.key.toLowerCase() === k.toLowerCase());
+  if (t) selectTool(t.id);
+});
+window.addEventListener('keyup', e => {
+  if (e.key === ' ') { spaceDown = false; updateCursor(); dirty(false); }
+  if (e.key === 'Alt') { altDown = false; updateCursor(); }
+  if (e.key === 'r' || e.key === 'R') { rKey = false; updateCursor(); }
+});
+window.addEventListener('blur', () => { spaceDown = altDown = rKey = false; updateCursor(); });
+    
