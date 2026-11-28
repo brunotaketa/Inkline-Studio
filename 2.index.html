@@ -1,0 +1,132 @@
+"use strict";
+/* Inkline — Animação quadro a quadro: linha do tempo, papel vegetal, reprodução e exportação. */
+/* ---------- Animação: camada com quadros ----------
+   Uma camada de animação guarda vários quadros (cada um é um desenho). O quadro atual é o que aparece
+   e recebe os traços; as outras camadas ficam fixas como fundo. */
+let animPlaying = false, animTick = 0, knownFrames = null;
+function animLayer() { return doc && doc.layers.find(l => l.anim); }
+function setFrameDirect(l, i) { l.cur = clamp(i, 0, l.frames.length - 1); l.canvas = l.frames[l.cur].canvas; l.ctx = l.frames[l.cur].ctx; }
+function makeAnimLayer(name, canvases, cur) {
+  const l = newLayerObj(name); l.anim = true;
+  l.frames = canvases && canvases.length ? canvases.map(c => ({ canvas: c, ctx: c.getContext('2d') })) : [{ canvas: l.canvas, ctx: l.ctx }];
+  setFrameDirect(l, cur || 0); return l;
+}
+function blankFrame() { const c = mk(doc.w, doc.h); return { canvas: c, ctx: c.getContext('2d') }; }
+function layerFromImages(s, img) {
+  let l;
+  if (s.anim && Array.isArray(img)) {
+    const cs = img.map(im => { const c = mk(doc.w, doc.h); if (im) c.getContext('2d').drawImage(im, 0, 0); return c; });
+    l = makeAnimLayer(String(s.name || 'Animação').slice(0, 60), cs, s.cur || 0);
+  } else { l = newLayerObj(String(s.name || 'Camada').slice(0, 60)); if (img) l.ctx.drawImage(img, 0, 0); }
+  l.visible = s.visible !== false; l.opacity = s.opacity === undefined ? 1 : clamp(+s.opacity || 0, 0, 1);
+  l.blend = BLENDS.some(b => b[0] === s.blend) ? s.blend : 'source-over'; l.clip = !!s.clip; l.lockAlpha = !!s.lockAlpha;
+  return l;
+}
+function goFrame(i) {
+  const l = animLayer(); if (!l || stroke || toolState) return;
+  const n = l.frames.length; setFrameDirect(l, ((i % n) + n) % n); lastEnd = null; drawThumb(l); dirty(); updateTimelineSel();
+}
+function framesChange(fn) {
+  const l = animLayer(); if (!l || stroke || toolState) return;
+  if (animPlaying) togglePlay(false);
+  const before = { frames: l.frames.slice(), cur: l.cur }; fn(l); setFrameDirect(l, l.cur);
+  pushHistory({ kind: 'frames', layer: l, before, after: { frames: l.frames.slice(), cur: l.cur }, bytes: 64 });
+  renderLayers(); renderTimeline(true); dirty(); scheduleSave();
+}
+function setTimeline(show) {
+  $('#timeline').hidden = !show; $('#animBtn').classList.toggle('on', show);
+  if (show) renderTimeline(); else if (animPlaying) togglePlay(false);
+}
+function frameThumbSize() { const h = 45; return { w: clamp(Math.round(h * doc.w / doc.h), 30, 120), h }; }
+function drawFrameThumb(c, f) { const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(f.canvas, 0, 0, c.width, c.height); }
+function renderTimeline(animateNew) {
+  if ($('#timeline').hidden) return;
+  const box = $('#frames'), l = animLayer();
+  $('#tlEmpty').hidden = !!l; box.hidden = !l;
+  document.querySelectorAll('[data-needs-anim]').forEach(el => el.hidden = !l);
+  box.innerHTML = '';
+  if (!l) { knownFrames = null; return; }
+  const { w, h } = frameThumbSize();
+  l.frames.forEach((f, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'frame' + (i === l.cur ? ' on' : '');
+    if (animateNew && knownFrames && !knownFrames.has(f)) b.classList.add('enter');
+    const c = mk(w * 2, h * 2); c.style.width = w + 'px'; c.style.height = h + 'px'; drawFrameThumb(c, f); f.thumb = c;
+    const n = document.createElement('span'); n.textContent = i + 1;
+    b.append(c, n); b.title = `Quadro ${i + 1}`; b.setAttribute('aria-label', `Quadro ${i + 1}`);
+    b.onclick = () => { if (animPlaying) togglePlay(false); if (doc.activeId !== l.id) { doc.activeId = l.id; renderLayers(); } goFrame(i); };
+    box.appendChild(b);
+  });
+  const add = document.createElement('button'); add.type = 'button'; add.className = 'frame add'; add.innerHTML = icon('plus'); add.title = 'Novo quadro'; add.setAttribute('aria-label', 'Novo quadro');
+  add.onclick = () => run('addFrame'); box.appendChild(add);
+  knownFrames = new Set(l.frames);
+  $('#fps').value = doc.anim.fps; $('#fpsOut').textContent = doc.anim.fps + ' qps'; $('#onion').checked = doc.anim.onion;
+  updateTimelineSel();
+}
+function updateTimelineSel() {
+  const l = animLayer(); if (!l || $('#timeline').hidden) return;
+  $('#frameInfo').textContent = `${l.cur + 1} / ${l.frames.length}`;
+  const kids = $('#frames').children; for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('on', i === l.cur);
+  const on = kids[l.cur]; if (on && !animPlaying) { const bx = $('#frames'), r = on.getBoundingClientRect(), br = bx.getBoundingClientRect(); if (r.left < br.left || r.right > br.right) bx.scrollLeft += r.left - br.left - 20; }
+}
+function refreshFrameThumb() { const l = animLayer(); if (!l) return; const f = l.frames[l.cur]; if (f && f.thumb) drawFrameThumb(f.thumb, f); }
+function togglePlay(force) {
+  const l = animLayer(), on = force !== undefined ? force : !animPlaying;
+  if (on && (!l || l.frames.length < 2)) { toast('Crie pelo menos 2 quadros para reproduzir.'); return; }
+  animPlaying = on; animTick = performance.now();
+  const b = $('#playBtn'); b.classList.toggle('on', on); b.innerHTML = icon(on ? 'pause' : 'play'); b.title = on ? 'Pausar (Enter)' : 'Reproduzir (Enter)';
+  needCompose = true; dirty(); if (!on) updateTimelineSel();
+}
+$('#fps').addEventListener('input', e => { doc.anim.fps = +e.target.value; $('#fpsOut').textContent = doc.anim.fps + ' qps'; scheduleSave(); });
+$('#onion').addEventListener('change', e => { doc.anim.onion = e.target.checked; dirty(); scheduleSave(); });
+async function exportVideo() {
+  const l = animLayer(); if (!l) { toast('Crie uma camada de animação primeiro.'); return; }
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { toast('Este navegador não grava vídeo. Use Exportar folha de quadros.'); return; }
+  togglePlay(false);
+  const save = l.cur, fps = doc.anim.fps, n = l.frames.length, s = Math.min(1, 1280 / Math.max(doc.w, doc.h));
+  const c = mk(Math.round(doc.w * s / 2) * 2, Math.round(doc.h * s / 2) * 2), x = c.getContext('2d');
+  const draw = i => { setFrameDirect(l, i); compose(true); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(buf.comp, 0, 0, c.width, c.height); };
+  draw(0);
+  let rec;
+  try {
+    const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    const mt = types.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    rec = new MediaRecorder(c.captureStream(fps), mt ? { mimeType: mt, videoBitsPerSecond: 6e6 } : undefined);
+  } catch { setFrameDirect(l, save); dirty(); toast('Não foi possível gravar vídeo neste navegador. Use Exportar folha de quadros.'); return; }
+  const chunks = []; rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const done = new Promise(r => rec.onstop = r);
+  toast('Gravando o vídeo da animação…'); rec.start();
+  const loops = Math.max(1, Math.ceil(2 * fps / n));
+  for (let k = 0; k < loops; k++) for (let i = 0; i < n; i++) { draw(i); await sleep(1000 / fps); }
+  rec.stop(); await done;
+  setFrameDirect(l, save); needCompose = true; dirty(); updateTimelineSel();
+  offerFile(`inkline-${safeName(doc.name)}.webm`, new Blob(chunks, { type: 'video/webm' }));
+}
+async function exportSheet() {
+  const l = animLayer(); if (!l) { toast('Crie uma camada de animação primeiro.'); return; }
+  togglePlay(false);
+  const save = l.cur, n = l.frames.length, cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
+  const s = Math.min(1, 4096 / (doc.w * cols), 4096 / (doc.h * rows)), fw = Math.round(doc.w * s), fh = Math.round(doc.h * s);
+  const c = mk(fw * cols, fh * rows), x = c.getContext('2d');
+  for (let i = 0; i < n; i++) { setFrameDirect(l, i); compose(true); x.drawImage(buf.comp, (i % cols) * fw, Math.floor(i / cols) * fh, fw, fh); }
+  setFrameDirect(l, save); needCompose = true; dirty();
+  const blob = await canvasToBlob(c); offerFile(`inkline-${safeName(doc.name)}-quadros.png`, blob, c.toDataURL('image/png'));
+}
+Object.assign(CMDS, {
+  toggleTimeline() { setTimeline($('#timeline').hidden); },
+  addAnimLayer() {
+    const ex = animLayer();
+    if (ex) { doc.activeId = ex.id; renderLayers(); setTimeline(true); toast('Este desenho já tem uma camada de animação'); return; }
+    $('#timeline').hidden = false; $('#animBtn').classList.add('on');
+    structChange(() => { const l = makeAnimLayer('Animação'); doc.layers.splice(doc.layers.indexOf(activeLayer()) + 1, 0, l); doc.activeId = l.id; });
+    toast('Camada de animação criada: cada quadro é um desenho');
+  },
+  addFrame() { if (!animLayer()) return CMDS.addAnimLayer(); framesChange(l => { l.frames.splice(l.cur + 1, 0, blankFrame()); l.cur++; }); },
+  dupFrame() { if (!animLayer()) return CMDS.addAnimLayer(); framesChange(l => { const f = blankFrame(); f.ctx.drawImage(l.frames[l.cur].canvas, 0, 0); l.frames.splice(l.cur + 1, 0, f); l.cur++; }); },
+  delFrame() { const l = animLayer(); if (!l) return; if (l.frames.length < 2) { toast('A animação precisa de pelo menos um quadro.'); return; } framesChange(l => { l.frames.splice(l.cur, 1); l.cur = Math.min(l.cur, l.frames.length - 1); }); },
+  prevFrame() { const l = animLayer(); if (!l) return toast('Crie uma camada de animação primeiro.'); if (animPlaying) togglePlay(false); goFrame(l.cur - 1); },
+  nextFrame() { const l = animLayer(); if (!l) return toast('Crie uma camada de animação primeiro.'); if (animPlaying) togglePlay(false); goFrame(l.cur + 1); },
+  playAnim() { if (!animLayer()) return toast('Crie uma camada de animação primeiro.'); setTimeline(true); togglePlay(); },
+  toggleOnion() { doc.anim.onion = !doc.anim.onion; $('#onion').checked = doc.anim.onion; dirty(); scheduleSave(); toast(doc.anim.onion ? 'Papel vegetal ligado: quadros vizinhos aparecem em vermelho e azul' : 'Papel vegetal desligado'); },
+  exportVideo, exportSheet,
+});
+    
