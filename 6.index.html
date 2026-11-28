@@ -1,0 +1,235 @@
+"use strict";
+/* Inkline — Motor do traço: pressão, estabilização, mistura, aquarela, iluminação e gradientes. */
+/* ---------- Traço ---------- */
+function pressureOf(e) {
+  if (e.pointerType === 'pen') return e.pressure > 0 ? e.pressure : 0.02;
+  if (e.pointerType === 'touch') return e.pressure > 0 && e.pressure < 1 && e.pressure !== 0.5 ? e.pressure : 1;
+  return 1;
+}
+function strokeColor() { return color.mode === 'sub' ? color.sub : color.main; }
+function sizeAt(s, p) { const pr = s.preset; return pr.pSize ? Math.max(.5, pr.size * (pr.min + (1 - pr.min) * Math.pow(p, 1.15))) : pr.size; }
+function makeStroke(pr, target, col, erase, layer) {
+  return { preset: pr, target, col, base: hexToRgb(col), cur: hexToRgb(col), erase, kind: pr.kind, layer, opacity: pr.opacity,
+    preview: pr.kind === 'brush' || pr.kind === 'eraser', last: null, acc: 0, len: 0, dir: 0, dabs: [], n: 0,
+    rng: mulberry((Math.random() * 1e9) | 0), bbox: [Infinity, Infinity, -Infinity, -Infinity], smooth: null, raw: null };
+}
+function startStroke(pt, e) {
+  const l = activeLayer();
+  if (!l.visible) { toast('A camada ativa está oculta. Mostre-a para desenhar.'); return false; }
+  const pr = curPreset();
+  const erase = pr.kind === 'eraser' || (color.mode === 'transparent' && pr.kind === 'brush');
+  stroke = makeStroke(pr, buf.strokeX, strokeColor(), erase, l);
+  if (!erase && pr.kind === 'brush') pushColorHistory(stroke.col);
+  beginEdit(l);
+  resetCtx(buf.strokeX); buf.strokeX.clearRect(0, 0, doc.w, doc.h);
+  if (stroke.preview) livePreview = { layer: l, opacity: pr.opacity, erase, blend: erase ? 'source-over' : (pr.blend || 'source-over') };
+  if (pr.mix > 0 && !erase && pr.kind === 'brush') { try { stroke.mixData = l.ctx.getImageData(0, 0, doc.w, doc.h).data; } catch { } }
+  const p = pressureOf(e);
+  if (e.shiftKey && lastEnd && lastEnd.layer === l) {
+    stroke.smooth = { x: lastEnd.x, y: lastEnd.y, p }; strokeTo(stroke, lastEnd.x, lastEnd.y, p); strokeTo(stroke, pt.x, pt.y, p);
+    stroke.smooth = { x: pt.x, y: pt.y, p };
+  } else { stroke.smooth = { x: pt.x, y: pt.y, p }; strokeTo(stroke, pt.x, pt.y, p); }
+  stroke.raw = { x: pt.x, y: pt.y, p };
+  dirty(); return true;
+}
+function moveStroke(s, pt, p) {
+  s.raw = { x: pt.x, y: pt.y, p };
+  const k = 1 / (1 + (s.preset.stab || 0) * .55);
+  s.smooth.x += (pt.x - s.smooth.x) * k; s.smooth.y += (pt.y - s.smooth.y) * k; s.smooth.p += (p - s.smooth.p) * Math.min(1, k * 1.5);
+  strokeTo(s, s.smooth.x, s.smooth.y, s.smooth.p);
+}
+function strokeTo(s, x, y, p) {
+  if (!s.last) { dab(s, x, y, p, 0); s.last = { x, y, p }; return; }
+  const dx = x - s.last.x, dy = y - s.last.y, dist = Math.hypot(dx, dy);
+  if (dist < 1e-3) { s.last.p = p; return; }
+  s.dir = Math.atan2(dy, dx);
+  let d = 0, guard = 0;
+  while (guard++ < 6000) {
+    const pAt = lerp(s.last.p, p, d / dist);
+    const sp = Math.max(.35, sizeAt(s, pAt) * s.preset.spacing);
+    const need = sp - s.acc;
+    if (d + need > dist) { s.acc += dist - d; break; }
+    d += need; s.acc = 0;
+    const t = d / dist; dab(s, s.last.x + dx * t, s.last.y + dy * t, lerp(s.last.p, p, t), s.len + d);
+  }
+  s.len += dist; s.last = { x, y, p };
+}
+function dab(s, x, y, p, t) {
+  const pr = s.preset, R = s.rng;
+  let size = sizeAt(s, p);
+  if (pr.taperIn) { const f = clamp(t / pr.taperIn, 0, 1); size *= Math.max(.04, 1 - (1 - f) * (1 - f)); }
+  if (pr.jSize) size *= 1 - pr.jSize * R();
+  const ang = (pr.angle || 0) * Math.PI / 180 + (pr.follow ? s.dir : 0) + (pr.jAngle ? (R() - .5) * 2 * pr.jAngle * Math.PI : 0);
+  if (pr.scatter) { const a = R() * TAU, r = R() * pr.scatter * size; x += Math.cos(a) * r; y += Math.sin(a) * r; }
+  let alpha = pr.flow * (pr.pOpacity ? Math.pow(p, 1.3) : 1); if (pr.jOpacity) alpha *= 1 - pr.jOpacity * R();
+  let col = s.erase ? '#000000' : s.col;
+  if (!s.erase && pr.kind === 'brush') {
+    if (pr.mix && s.mixData) {
+      const W = doc.w, xi = x | 0, yi = y | 0;
+      if (xi >= 0 && yi >= 0 && xi < W && yi < doc.h) {
+        const i = (yi * W + xi) * 4, md = s.mixData, a = md[i + 3] / 255;
+        if (a > .05) { const k = pr.mix * a * .45; s.cur.r = lerp(s.cur.r, md[i], k); s.cur.g = lerp(s.cur.g, md[i + 1], k); s.cur.b = lerp(s.cur.b, md[i + 2], k); }
+      }
+      const back = .025 * (1 - pr.mix); s.cur.r = lerp(s.cur.r, s.base.r, back); s.cur.g = lerp(s.cur.g, s.base.g, back); s.cur.b = lerp(s.cur.b, s.base.b, back);
+      col = rgbToHex(s.cur.r, s.cur.g, s.cur.b);
+    }
+    if (pr.jHue) {
+      const h = rgbToHsv(hexToRgb(col)); h.h = (h.h + (R() - .5) * pr.jHue * 360 + 360) % 360;
+      if (pr.jHue > .5) { h.s = Math.max(h.s, .55); h.v = Math.max(h.v, .7); }
+      const c = hsvToRgb(h.h, h.s, h.v); col = rgbToHex(c.r, c.g, c.b);
+    }
+  }
+  const def = SHAPES[pr.tip], seed = (R() * 1e9) | 0;
+  const v = def && def.variants ? (def.alt ? s.n % def.variants : seed % def.variants) : 0;
+  const d = { x, y, size, ang, alpha: clamp(alpha, 0, 1), col, seed, t, p, v };
+  s.n++;
+  const b = s.bbox, r = size * .75 + 3; b[0] = Math.min(b[0], x - r); b[1] = Math.min(b[1], y - r); b[2] = Math.max(b[2], x + r); b[3] = Math.max(b[3], y + r);
+  if (s.kind === 'smudge') return smudgeDab(s, d);
+  if (s.kind === 'blur') return blurDab(s, d);
+  s.dabs.push(d); renderDab(s, s.target, d, size);
+}
+function renderDab(s, ctx, d, size) {
+  const pr = s.preset; if (size < .25) return;
+  if (pr.tip === 'spray') {
+    const R = mulberry(d.seed), n = clamp(Math.round(pr.density * Math.pow(size / 20, 1.1)), 1, 320), rad = size / 2;
+    ctx.globalAlpha = d.alpha; ctx.fillStyle = d.col; ctx.beginPath();
+    for (let i = 0; i < n; i++) { const a = R() * TAU, r = rad * Math.sqrt(R()) * (R() < .35 ? R() : 1), ps = Math.max(.45, pr.particle * (.35 + R() * .95)), px = d.x + Math.cos(a) * r, py = d.y + Math.sin(a) * r; ctx.moveTo(px + ps, py); ctx.arc(px, py, ps, 0, TAU); }
+    ctx.fill(); ctx.globalAlpha = 1; return;
+  }
+  if (pr.tip === 'round' && (pr.ratio || 1) >= .999 && pr.texture === 'none') {
+    ctx.globalAlpha = d.alpha; ctx.fillStyle = d.col; ctx.beginPath(); ctx.arc(d.x, d.y, Math.max(.35, size / 2), 0, TAU); ctx.fill(); ctx.globalAlpha = 1; return;
+  }
+  const D = Math.ceil(size * 1.05) + 4;
+  if (dabC.width < D) { dabC.width = dabC.height = Math.min(1100, Math.ceil(D * 1.4)); }
+  const ox = Math.floor(d.x - D / 2), oy = Math.floor(d.y - D / 2), tp = getTip(pr.tip, pr.hardness, d.v);
+  const x = dabX; resetCtx(x); x.clearRect(0, 0, D, D);
+  const place = () => { x.setTransform(1, 0, 0, 1, d.x - ox, d.y - oy); x.rotate(d.ang); x.scale(1, pr.ratio || 1); };
+  place(); x.drawImage(tp.mask, -size / 2, -size / 2, size, size); x.setTransform(1, 0, 0, 1, 0, 0);
+  x.globalCompositeOperation = 'source-in'; x.fillStyle = d.col; x.fillRect(0, 0, D, D);
+  if (tp.over) { x.globalCompositeOperation = 'source-atop'; place(); x.drawImage(tp.over, -size / 2, -size / 2, size, size); x.setTransform(1, 0, 0, 1, 0, 0); }
+  if (pr.texture !== 'none') {
+    const pat = texPattern(x, pr.texture, pr.texStr);
+    if (pat) { x.globalCompositeOperation = 'destination-in'; const sc = pr.texScale || 1; pat.setTransform(new DOMMatrix([sc, 0, 0, sc, -ox, -oy])); x.fillStyle = pat; x.fillRect(0, 0, D, D); }
+  }
+  resetCtx(x);
+  ctx.globalAlpha = d.alpha; ctx.drawImage(dabC, 0, 0, D, D, ox, oy, D, D); ctx.globalAlpha = 1;
+}
+/* Reaplica todos os carimbos afinando o fim do traço (saída) */
+function replayTaper(s, ctx, w, h) {
+  const L = s.len, T = s.preset.taperOut; resetCtx(ctx); ctx.clearRect(0, 0, w, h);
+  for (const d of s.dabs) { const f = clamp((L - d.t) / T, 0, 1); renderDab(s, ctx, d, d.size * Math.max(0, 1 - (1 - f) * (1 - f))); }
+}
+/* Borda de aquarela: o pigmento se acumula nas bordas */
+function wetEdge(s, ctx, cvs, tmpC, tmpX2, scrC, scrX) {
+  if (!('filter' in ctx)) return;
+  const w = cvs.width, h = cvs.height, r = clamp(s.preset.size * .12, 2, 14);
+  resetCtx(tmpX2); tmpX2.clearRect(0, 0, w, h); tmpX2.filter = `blur(${r}px)`; tmpX2.drawImage(cvs, 0, 0); tmpX2.filter = 'none';
+  resetCtx(scrX); scrX.clearRect(0, 0, w, h); scrX.drawImage(cvs, 0, 0); scrX.globalCompositeOperation = 'destination-out'; scrX.drawImage(tmpC, 0, 0); resetCtx(scrX);
+  resetCtx(tmpX2); tmpX2.clearRect(0, 0, w, h); tmpX2.globalAlpha = .55; tmpX2.drawImage(cvs, 0, 0); tmpX2.globalAlpha = 1; tmpX2.drawImage(scrC, 0, 0); tmpX2.drawImage(scrC, 0, 0);
+  resetCtx(ctx); ctx.clearRect(0, 0, w, h); ctx.drawImage(tmpC, 0, 0);
+}
+/* Iluminação do pincel: relevo (luz e sombra nas bordas), brilho externo e sombra projetada.
+   O ângulo da luz segue o relógio do círculo trigonométrico: 0° vem da direita, 90° de cima. */
+function hasLighting(pr) { return pr.lbevel > 0 || pr.lglow > 0 || pr.lshadow > 0; }
+function applyLighting(s, ctx, cvs, A, AX, Bc, BX) {
+  const pr = s.preset; if (s.erase || !hasLighting(pr) || !('filter' in ctx)) return;
+  const w = cvs.width, h = cvs.height, a = pr.langle * Math.PI / 180, lx = Math.cos(a), ly = -Math.sin(a);
+  resetCtx(AX); AX.clearRect(0, 0, w, h); AX.drawImage(cvs, 0, 0);
+  if (pr.lbevel > 0) {
+    const d = Math.max(1, pr.lbevelD);
+    for (const [sg, col, al] of [[1, '#ffffff', pr.lbevel * .9], [-1, '#000000', pr.lbevel * .6]]) {
+      resetCtx(BX); BX.clearRect(0, 0, w, h); BX.drawImage(cvs, 0, 0);
+      BX.globalCompositeOperation = 'destination-out'; BX.drawImage(cvs, -sg * lx * d, -sg * ly * d);
+      BX.globalCompositeOperation = 'source-in'; BX.fillStyle = col; BX.fillRect(0, 0, w, h); resetCtx(BX);
+      AX.globalCompositeOperation = 'source-atop'; AX.globalAlpha = al; AX.filter = `blur(${Math.max(.5, d * .35)}px)`; AX.drawImage(Bc, 0, 0); resetCtx(AX);
+    }
+  }
+  resetCtx(ctx); ctx.clearRect(0, 0, w, h);
+  const silhouette = (blur, ox, oy, fill) => { resetCtx(BX); BX.clearRect(0, 0, w, h); BX.filter = `blur(${Math.max(0, blur)}px)`; BX.drawImage(A, ox, oy); BX.filter = 'none'; BX.globalCompositeOperation = 'source-in'; BX.fillStyle = fill; BX.fillRect(0, 0, w, h); resetCtx(BX); };
+  if (pr.lshadow > 0) { silhouette(pr.lshadowB, -lx * pr.lshadowD, -ly * pr.lshadowD, '#000000'); ctx.globalAlpha = pr.lshadow; ctx.drawImage(Bc, 0, 0); }
+  if (pr.lglow > 0) { silhouette(pr.lglowR, 0, 0, pr.lcolor || s.col); ctx.globalAlpha = Math.min(1, pr.lglow); ctx.drawImage(Bc, 0, 0); if (pr.lglow > .5) { ctx.globalAlpha = pr.lglow - .5; ctx.drawImage(Bc, 0, 0); } }
+  ctx.globalAlpha = 1; ctx.drawImage(A, 0, 0);
+}
+let smudgeC = null, smudgeX = null, smudgeTmp = null, smudgeTmpX = null;
+function smudgeDab(s, d) {
+  const l = s.layer, D = Math.max(4, Math.ceil(s.preset.size)), r = d.size / 2, strength = d.alpha * s.preset.opacity;
+  if (!s.carry) {
+    smudgeC = mk(D, D); smudgeX = smudgeC.getContext('2d'); smudgeTmp = mk(D, D); smudgeTmpX = smudgeTmp.getContext('2d');
+    smudgeX.drawImage(l.canvas, d.x - D / 2, d.y - D / 2, D, D, 0, 0, D, D); s.carry = true; return;
+  }
+  resetCtx(smudgeTmpX); smudgeTmpX.clearRect(0, 0, D, D); smudgeTmpX.drawImage(smudgeC, 0, 0);
+  smudgeTmpX.globalCompositeOperation = 'destination-in'; smudgeTmpX.drawImage(getTip('soft', s.preset.hardness || 0).mask, 0, 0, D, D); resetCtx(smudgeTmpX);
+  const lc = l.ctx; lc.globalAlpha = strength; lc.globalCompositeOperation = l.lockAlpha ? 'source-atop' : 'source-over';
+  lc.drawImage(smudgeTmp, d.x - r, d.y - r, r * 2, r * 2); resetCtx(lc);
+  smudgeX.globalAlpha = .22; smudgeX.drawImage(l.canvas, d.x - D / 2, d.y - D / 2, D, D, 0, 0, D, D); smudgeX.globalAlpha = 1;
+  dirty();
+}
+let blurC = null, blurX = null;
+function blurDab(s, d) {
+  const l = s.layer, D = Math.ceil(d.size) + 4;
+  if (!blurC || blurC.width < D) { blurC = mk(D, D); blurX = blurC.getContext('2d'); }
+  const bx = d.x - D / 2, by = d.y - D / 2, x = blurX;
+  resetCtx(x); x.clearRect(0, 0, blurC.width, blurC.height);
+  const rad = clamp(d.size * .07, 1, 14);
+  if ('filter' in x) { x.filter = `blur(${rad}px)`; x.drawImage(l.canvas, bx, by, D, D, 0, 0, D, D); x.filter = 'none'; }
+  else { const q = Math.max(2, Math.round(D / rad / 2)); x.drawImage(l.canvas, bx, by, D, D, 0, 0, q, q); x.drawImage(blurC, 0, 0, q, q, 0, 0, D, D); }
+  x.globalCompositeOperation = 'destination-in'; x.drawImage(getTip('soft', 0).mask, 0, 0, D, D); resetCtx(x);
+  const lc = l.ctx; lc.globalAlpha = clamp(s.preset.opacity * d.alpha, 0, 1); lc.globalCompositeOperation = l.lockAlpha ? 'source-atop' : 'source-over';
+  lc.drawImage(blurC, 0, 0, D, D, bx, by, D, D); resetCtx(lc); dirty();
+}
+function endStroke() {
+  const s = stroke; if (!s) return;
+  if (s.raw && s.preset.stab) { for (let i = 0; i < 60; i++) { if (Math.hypot(s.raw.x - s.smooth.x, s.raw.y - s.smooth.y) < .5) break; moveStroke(s, { x: s.raw.x, y: s.raw.y }, s.raw.p); } }
+  if (s.preview) {
+    const pr = s.preset;
+    if (pr.taperOut && s.dabs.length > 1) replayTaper(s, buf.strokeX, doc.w, doc.h);
+    if (pr.wet && !s.erase) wetEdge(s, buf.strokeX, buf.stroke, buf.tmp, buf.tmpX, buf.scratch, buf.scratchX);
+    if (hasLighting(pr) && !s.erase) {
+      applyLighting(s, buf.strokeX, buf.stroke, buf.tmp, buf.tmpX, buf.scratch, buf.scratchX);
+      const g = Math.max(pr.lglow > 0 ? pr.lglowR * 2.5 : 0, pr.lshadow > 0 ? pr.lshadowD + pr.lshadowB * 2.5 : 0, pr.lbevelD * 2), b = s.bbox;
+      b[0] -= g; b[1] -= g; b[2] += g; b[3] += g;
+    }
+    if (pr.wet) { const b = s.bbox; b[0] -= 30; b[1] -= 30; b[2] += 30; b[3] += 30; }
+    applyLive(s.layer.ctx, s.layer, livePreview, buf.stroke);
+  }
+  livePreview = null; stroke = null;
+  lastEnd = s.last ? { x: s.last.x, y: s.last.y, layer: s.layer } : null;
+  endEdit(s.bbox); dirty();
+}
+function cancelStroke() {
+  if (!stroke) return; const l = stroke.layer; stroke = null; livePreview = null;
+  resetCtx(l.ctx); l.ctx.clearRect(0, 0, doc.w, doc.h); l.ctx.drawImage(buf.before, 0, 0); edit = null; dirty();
+}
+
+/* ---------- Gradientes ---------- */
+function parseColor(h) { h = h.replace('#', ''); if (h.length === 3) h = h.split('').map(c => c + c).join(''); const n = parseInt(h.slice(0, 6), 16); return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: h.length === 8 ? parseInt(h.slice(6), 16) / 255 : 1 }; }
+function gradStops(pr, erase) {
+  const m = parseColor(color.main), s = parseColor(color.sub);
+  let list;
+  if (erase) list = [{ r: 0, g: 0, b: 0, a: 1 }, { r: 0, g: 0, b: 0, a: 0 }];
+  else if (pr.colors === 'ms') list = [m, s];
+  else if (pr.colors === 'sm') list = [s, m];
+  else if (pr.colors === 'mt') list = [m, Object.assign({}, m, { a: 0 })];
+  else list = (pr.stops || ['#000', '#fff']).map(parseColor);
+  let stops = list.map((c, i) => Object.assign({ t: i / (list.length - 1) }, c));
+  if (pr.reverse) stops = stops.map(c => Object.assign({}, c, { t: 1 - c.t })).reverse();
+  return stops;
+}
+function sampleStops(stops, t) {
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i].t) { const a = stops[i - 1], b = stops[i], k = (t - a.t) / Math.max(1e-6, b.t - a.t); return { r: lerp(a.r, b.r, k), g: lerp(a.g, b.g, k), b: lerp(a.b, b.b, k), a: lerp(a.a, b.a, k) }; }
+  return stops[stops.length - 1];
+}
+const rgba = c => `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${c.a.toFixed(3)})`;
+function drawGradient(ctx, a, b, pr, erase, w, h) {
+  let stops = gradStops(pr, erase);
+  if (pr.bands > 1) { const n = pr.bands, out = []; for (let i = 0; i < n; i++) { const c = sampleStops(stops, n === 1 ? 0 : i / (n - 1)); out.push(Object.assign({ t: i / n }, c), Object.assign({ t: (i + 1) / n - 1e-4 }, c)); } stops = out; }
+  const len = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)); let g;
+  if (pr.shape === 'radial') g = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, len);
+  else if (pr.shape === 'conic' && ctx.createConicGradient) g = ctx.createConicGradient(Math.atan2(b.y - a.y, b.x - a.x), a.x, a.y);
+  else if (pr.shape === 'conic') g = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, len);
+  else if (pr.shape === 'reflect') { g = ctx.createLinearGradient(2 * a.x - b.x, 2 * a.y - b.y, b.x, b.y); stops = [...stops.map(s => Object.assign({}, s, { t: .5 - s.t / 2 })).reverse(), ...stops.map(s => Object.assign({}, s, { t: .5 + s.t / 2 }))]; }
+  else g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+  stops.forEach(s => g.addColorStop(clamp(s.t, 0, 1), rgba(s)));
+  resetCtx(ctx); ctx.clearRect(0, 0, w, h); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+}
+    
